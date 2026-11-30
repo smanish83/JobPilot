@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.6.1"
+__version__ = "2.7.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -109,6 +109,8 @@ DEFAULT_SETTINGS = {
         "skip_job_titles_with": [],      # e.g. ["VP", "Director", "Intern"]
         "allowed_work_arrangements": [], # e.g. ["Remote", "Hybrid"]; empty = any
         "min_salary": 0,                 # yearly; skip when the posted maximum is lower (0 = off)
+        "skip_if_requires": [],          # any of "citizenship", "green_card", "security_clearance": skip
+                                         # postings that REQUIRE it (mentions are always flagged)
     },
     "study_material": {
         "enabled": False,                # true = a study guide for every job (or use --study / jobpilot study)
@@ -233,7 +235,12 @@ def settings_problems() -> list[str]:
             float(cfg(path) or 0)
         except (TypeError, ValueError):
             problems.append(f"{path} must be a number.")
-    for path in ("conditions.skip_if_posting_mentions", "conditions.skip_job_titles_with",
+    unknown_r = [v for v in (cfg("conditions.skip_if_requires", []) or [])
+                 if str(v).strip().lower() not in RESTRICTION_LABELS] if isinstance(cfg("conditions.skip_if_requires", []), list) else []
+    if unknown_r:
+        problems.append(f"conditions.skip_if_requires: unknown {', '.join(map(str, unknown_r))} "
+                        f"(use citizenship, green_card, security_clearance).")
+    for path in ("conditions.skip_if_requires", "conditions.skip_if_posting_mentions", "conditions.skip_job_titles_with",
                  "conditions.allowed_work_arrangements"):
         if not isinstance(cfg(path, []), list):
             problems.append(f'{path} must be a list, e.g. ["VP", "Director"].')
@@ -300,8 +307,26 @@ Return ONLY one JSON object, no other text, exactly in this shape:
     "seniority": "Match | Below candidate | Above candidate",
     "blockers": ["hard mismatches that make an interview very unlikely; empty list if none"],
     "reason": "one or two plain sentences explaining the score"
+  },
+  "restrictions": {
+    "citizenship": "Required | Preferred | Not mentioned",
+    "green_card": "Required | Preferred | Not mentioned",
+    "security_clearance": "Required | Preferred | Not mentioned",
+    "clearance_level": "e.g. Secret, Top Secret, TS/SCI, Public Trust, or empty",
+    "evidence": ["the exact sentences from the posting about citizenship, permanent residency or clearance"]
   }
 }
+Restriction rules (they can rule a job out, so read the posting literally):
+- citizenship "Required": the posting says the candidate must be a U.S. citizen (e.g. "U.S. citizenship required",
+  "only U.S. citizens", "must be a US citizen").
+- green_card "Required": only U.S. citizens and permanent residents (green card holders) may apply, or a green card
+  is required (e.g. "US Citizen or Green Card holder only", "must be a permanent resident").
+- security_clearance "Required": an active clearance, or the ability to obtain one, is required (Secret, Top Secret,
+  TS/SCI, Public Trust, DoD, polygraph). "Preferred" when it is only a plus.
+- A list of who MAY apply that also includes visa or EAD holders (e.g. "US citizens, green card holders, EAD and H-1B
+  transfers may apply") requires none of these: use "Not mentioned" for green_card and citizenship there.
+- A plain statement that the company does not sponsor visas, or that the candidate must be authorized to work in the
+  U.S., is NOT a citizenship or green card requirement.
 Fit rules (fit decides whether a resume is written at all, so judge like a strict hiring manager):
 - First decide what the job REALLY is from its duties, not from shared words. "Automation" or "testing"
   can mean industrial/PLC, robotics, ATM or kiosk hardware, network, marketing, RPA or manufacturing
@@ -524,6 +549,10 @@ def condition_failures(analysis: dict) -> list[str]:
     """The conditions from the configuration this job breaks (empty list = none)."""
     req = analysis.get("job_requirements") or {}
     reasons = []
+    flags = restriction_flags(analysis)
+    for kind in skip_restrictions():
+        if flags.get(kind) == "Required":
+            reasons.append(f"requires {RESTRICTION_LABELS[kind].lower().replace('u.s.', 'U.S.')}")
     title = str(analysis.get("job_title") or "")
     for word in cfg("conditions.skip_job_titles_with", []) or []:
         if str(word).strip() and keyword_in(str(word), title):
@@ -549,6 +578,87 @@ def posting_mentions_blocked(job_text: str) -> list[str]:
     """Words from conditions.skip_if_posting_mentions found in the posting (checked before any model call)."""
     return [str(w) for w in cfg("conditions.skip_if_posting_mentions", []) or []
             if str(w).strip() and keyword_in(str(w), job_text)]
+
+
+RESTRICTION_LABELS = {"citizenship": "U.S. citizenship", "green_card": "Green card (permanent residency)",
+                      "security_clearance": "Security clearance"}
+# Clear "must have" wording only, so these can skip a posting before any model call. Softer or unusual wording is
+# left to the job analysis, which reads the posting in context.
+_US = r"(?:u\.?\s?s\.?|united\s+states|american)"
+RESTRICTION_PATTERNS = {
+    "citizenship": [
+        rf"\bmust\s+be\s+(?:a\s+)?{_US}\s+citizens?\b(?!\s*(?:,|or|/|and)\s*(?:a\s+)?(?:green|permanent|lawful))",
+        rf"\b{_US}\s+citizenship\s+(?:is\s+)?(?:required|mandatory|a\s+must)\b",
+        rf"\brequires?\s+{_US}\s+citizenship\b",
+        rf"\bonly\s+{_US}\s+citizens\b(?!\s*(?:,|or|/|and)\s*(?:green|permanent|lawful))",
+        rf"\b{_US}\s+citizens\s+only\b",
+    ],
+    "green_card": [
+        rf"\b(?:{_US}\s+)?citizens?\s*(?:or|/|and|&)\s*(?:green\s*card|gc|permanent\s+residents?|lawful\s+permanent\s+residents?)"
+        rf"(?:\s+holders?)?\s+only\b",
+        rf"\bonly\s+(?:{_US}\s+)?citizens?\s*(?:or|/|and|&)\s*(?:green\s*card|gc|permanent\s+residents?)",
+        r"\b(?:green\s*card|gc)\s+holders?\s+only\b",
+        r"\bmust\s+(?:be|have)\s+(?:a\s+)?(?:green\s*card(?:\s+holder)?|(?:lawful\s+)?permanent\s+resident)\b",
+        r"\b(?:green\s*card|permanent\s+residency)\s+(?:is\s+)?(?:required|mandatory)\b",
+    ],
+    "security_clearance": [
+        r"\b(?:active|current|existing)\s+(?:dod\s+|government\s+|federal\s+)?(?:secret|top\s+secret|ts(?:/sci)?|public\s+trust|security)\s+clearance\b",
+        r"\b(?:security|secret|top\s+secret|ts/sci|government|dod|public\s+trust)\s+clearance\s+(?:is\s+)?(?:required|mandatory)\b",
+        r"\bmust\s+(?:have|hold|possess|maintain|be\s+able\s+to\s+obtain|obtain)\s+(?:and\s+maintain\s+)?(?:an?\s+)?(?:active\s+)?"
+        r"(?:secret|top\s+secret|ts/sci|security|government|dod|federal|public\s+trust)\s+(?:security\s+)?clearance\b",
+        r"\b(?:ability|able)\s+to\s+obtain\s+(?:and\s+maintain\s+)?(?:an?\s+)?(?:secret|top\s+secret|security|government|dod|federal|public\s+trust)\s+clearance\b",
+        r"\brequires?\s+(?:an?\s+)?(?:active\s+)?(?:secret|top\s+secret|ts/sci|security|government|dod)\s+clearance\b",
+        r"\bts\s*/\s*sci\b",
+        r"\b(?:full[\s-]scope|ci)\s+poly(?:graph)?\b",
+    ],
+}
+
+
+def required_restrictions_in_text(job_text: str) -> dict:
+    """Clear requirement wording found in the posting text: {"citizenship": "must be a U.S. citizen", ...}."""
+    found = {}
+    text = re.sub(r"\s+", " ", job_text or "")
+    for kind, patterns in RESTRICTION_PATTERNS.items():
+        for pattern in patterns:
+            match = re.search(pattern, text, re.I)
+            if match:
+                found[kind] = match.group(0).strip()
+                break
+    return found
+
+
+def restriction_flags(analysis: dict) -> dict:
+    """{"citizenship": "Required"|"Preferred", ...} for every restriction the posting mentions."""
+    raw = analysis.get("restrictions") or {}
+    flags = {}
+    if isinstance(raw, dict):
+        for kind in RESTRICTION_LABELS:
+            value = str(raw.get(kind) or "").strip().lower()
+            if value.startswith("req"):
+                flags[kind] = "Required"
+            elif value.startswith("pref"):
+                flags[kind] = "Preferred"
+    for kind in required_restrictions_in_text(analysis.get("job_description_raw", "")):
+        flags[kind] = "Required"  # clear wording in the posting itself wins over the analysis
+    return flags
+
+
+def describe_restrictions(analysis: dict) -> str:
+    """e.g. "Security clearance (TS/SCI) required; U.S. citizenship preferred" ("" when none is mentioned)."""
+    flags = restriction_flags(analysis)
+    level = str((analysis.get("restrictions") or {}).get("clearance_level") or "").strip() \
+        if isinstance(analysis.get("restrictions"), dict) else ""
+    parts = []
+    for kind, state in flags.items():
+        label = RESTRICTION_LABELS[kind] + (f" ({level})" if kind == "security_clearance" and level else "")
+        parts.append(f"{label} {state.lower()}")
+    return "; ".join(parts)
+
+
+def skip_restrictions() -> list[str]:
+    value = cfg("conditions.skip_if_requires", []) or []
+    return [str(v).strip().lower() for v in value if str(v).strip().lower() in RESTRICTION_LABELS] \
+        if isinstance(value, list) else []
 
 
 def fit_score(analysis: dict) -> int | None:
@@ -898,6 +1008,7 @@ def generate(base_resume: str, job_text: str, rules_text: str = "", after_analys
     analysis = _ask_json(client, ANALYZE_PROMPT, shared + "Analyze this job against the resume.",
                          _check_analysis, "job analysis")
     if after_analysis:
+        analysis["job_description_raw"] = job_text  # the restriction check reads the posting itself too
         after_analysis(analysis)  # may raise AlreadyDone: stops before the resume and cover letter
 
     log(f"  2/{steps} Tailoring the resume...")
@@ -1278,6 +1389,8 @@ def build_requirements(data: dict, path: Path):
         ["Compensation", req.get("compensation") or "Not listed"],
         ["Suggested salary ask", salary_text(data.get("salary"))],
         ["Visa sponsorship (posting)", req.get("sponsorship") or "Not listed"],
+        ["Citizenship / green card / clearance", (data.get("restriction_flags") or describe_restrictions(data))
+                                                 or "None mentioned"],
         ["Source", data.get("source") or "Not recorded"],
     ]
     if data.get("fit_score") is not None:
@@ -2046,7 +2159,9 @@ def _tracker_values(data: dict, folder: Path) -> dict:
         "Ask Range to Quote": (f"{money(sal['quote_low'], sal['period'])} - {money(sal['quote_high'], sal['period'])}"
                                if sal and sal["quote_high"] > sal["quote_low"] else
                                (money(sal["suggested"], sal["period"]) if sal else "No max listed")),
-        "Sponsorship (Posting)": req.get("sponsorship", ""),
+        "Sponsorship (Posting)": req.get("sponsorship", "") + (
+            f"  [FLAG: {data.get('restriction_flags') or describe_restrictions(data)}]"
+            if (data.get("restriction_flags") or describe_restrictions(data)) else ""),
         "ATS Result": ("PASS" if ats.get("passed") else "NEEDS ATTENTION") if ats.get("total") else "Not checked",
         "Required Keywords %": (ats.get("required_score", ats.get("score", 0)) / 100) if ats.get("total") else None,
         "All Keywords %": (ats.get("score", 0) / 100) if ats.get("total") else None,
@@ -2533,6 +2648,7 @@ SETTING_HELP = {
     "conditions.skip_job_titles_with": 'Skip job titles containing any of these, e.g. ["VP", "Director"]',
     "conditions.allowed_work_arrangements": 'Only these, e.g. ["Remote", "Hybrid"] ([] = any)',
     "conditions.min_salary": "Skip jobs whose posted maximum (yearly) is below this (0 = off)",
+    "conditions.skip_if_requires": 'Skip postings that REQUIRE any of: ["citizenship", "green_card", "security_clearance"]',
     "study_material.enabled": "Make a study guide for every job (or use --study, or  jobpilot study <folder>)",
     "study_material.learning_links": "Add course and video links for each topic",
     "study_material.link_sources": f"Sites to link: {', '.join(LEARNING_SITES)}",
@@ -3127,6 +3243,7 @@ def _tailor_one(job_text: str, source: str, base_resume: str, rules: list[dict],
         log("ATS: added keywords you have but the draft left out: " + ", ".join(boosted))
     data["source"] = source
     data["fit_score"] = fit_score(data)
+    data["restriction_flags"] = describe_restrictions(data)
     data["applied_date"] = date.today().isoformat()
     data["job_description_raw"] = job_text
     if any(study):
@@ -3280,6 +3397,7 @@ def _report(folder: Path, data: dict, detailed: bool):
             ["Pay (posting)", req.get("compensation") or "Not listed"],
             ["Suggested ask", salary_text(saved.get("salary"))],
             ["Sponsorship (posting)", req.get("sponsorship") or "Not listed"],
+            ["FLAGS: citizenship / green card / clearance", saved.get("restriction_flags") or "None mentioned"],
             ["Folder", str(folder)],
             ["Files", "\n".join(files)]]
     if saved.get("rules_applied"):
@@ -3382,7 +3500,17 @@ def cmd_tailor(args):
     # Your conditions: words that rule a posting out, checked before any model call.
     if screening:
         kept = []
+        blocked_kinds = skip_restrictions()
         for text, source in prepared:
+            required = {k: v for k, v in required_restrictions_in_text(text).items() if k in blocked_kinds}
+            if required:
+                reasons = [f'requires {RESTRICTION_LABELS[k].lower().replace("u.s.", "U.S.")} ("{v}")'
+                           for k, v in required.items()]
+                print(f"Skipped by your conditions: {source}\n  " + "\n  ".join(f"- {r}" for r in reasons)
+                      + "\n  (conditions.skip_if_requires). No model call was made.")
+                not_fit.append((source, "; ".join(reasons)))
+                summary.append(summary_row("Skipped", notes=f"{source}: " + "; ".join(reasons)))
+                continue
             hits = posting_mentions_blocked(text)
             if hits:
                 print(f"Skipped by your conditions: {source}\n  The posting mentions: {', '.join(hits)} "
@@ -3429,6 +3557,9 @@ def cmd_tailor(args):
         raise AlreadyDone(prev)
 
     def check_fit(analysis):
+        flags = describe_restrictions(analysis)
+        if flags:
+            log(f"  Flags: {flags}")
         score = fit_score(analysis)
         if score is None:
             log("Note: the job analysis gave no fit score; continuing.")
@@ -3525,7 +3656,9 @@ def cmd_tailor(args):
         summary.append(summary_row("Created", saved.get("company"), saved.get("job_title"), fit=saved.get("fit_score"),
                                    ats=saved.get("ats"), ask=_ask_text(saved),
                                    notes="\n".join(x for x in (re.sub(r"^\d{4}-\d{2}-\d{2}_", "", folder.name),
-                                                                 ats_problems(saved.get("ats", {}))) if x)))
+                                                                 ats_problems(saved.get("ats", {})),
+                                                                 ("FLAG: " + saved["restriction_flags"])
+                                                                 if saved.get("restriction_flags") else "") if x)))
 
     # One table for the whole run (a single created job already got its detail tables).
     if len(summary) > 1 or (summary and summary[0][0] != "Created"):

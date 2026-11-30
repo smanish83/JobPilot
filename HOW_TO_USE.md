@@ -202,7 +202,8 @@ Everything you can change lives in one file: `.resume_agent\settings.json` in yo
     "skip_if_posting_mentions": ["security clearance", "TS/SCI"],
     "skip_job_titles_with": ["VP", "Vice President", "Director", "Intern"],
     "allowed_work_arrangements": ["Remote", "Hybrid"],
-    "min_salary": 110000
+    "min_salary": 110000,
+    "skip_if_requires": ["citizenship", "green_card", "security_clearance"]
   },
   "study_material": {
     "enabled": false,
@@ -256,6 +257,15 @@ PDFs are made with Microsoft Word (Windows, through pywin32, which the setup ins
 | `skip_job_titles_with` | `[]` | Skip job titles containing any of these whole words, e.g. `["VP", "Director", "Intern"]` |
 | `allowed_work_arrangements` | `[]` | Only these, e.g. `["Remote", "Hybrid"]`. Empty = any. Postings that don't say are kept. |
 | `min_salary` | `0` | Skip jobs whose posted maximum is below this yearly amount (hourly pay is converted at 2,080 hours). Postings without pay are kept. 0 = off. |
+
+| `skip_if_requires` | `[]` | Skip postings that **require** any of `"citizenship"` (U.S. citizenship), `"green_card"` (citizens or permanent residents only) or `"security_clearance"` (an active clearance, or the ability to obtain one, including Public Trust, Secret, TS/SCI or a polygraph). See below. |
+
+**Citizenship, green card and security clearance.** Every posting is checked for these, whether or not you skip them:
+
+- **Clear "must have" wording** in the posting ("must be a U.S. citizen", "US citizens or green card holders only", "active Secret clearance required", "TS/SCI") is found **before any model call**. If that kind is in `skip_if_requires`, the job is skipped at no cost.
+- **Other wording** is read by the job analysis, which marks each as *Required*, *Preferred* or *Not mentioned*. *Required* skips the job (if listed); *Preferred* never does.
+- A list of who *may* apply that also includes visa or EAD holders, or a plain "we don't sponsor visas" / "must be authorized to work in the U.S.", is **not** treated as a requirement.
+- **Flags:** whenever a posting mentions any of the three, it is flagged: in the terminal (`Flags: Security clearance (Secret) preferred`), the details and summary tables, the JobRequirements document (row *Citizenship / green card / clearance*) and the tracker's *Sponsorship (Posting)* column (`[FLAG: ...]`). Read the flag before you apply.
 
 Jobs skipped by a condition are listed in `applications\skipped_not_a_fit.csv` with the reason, like jobs that aren't a fit. `--ignore-fit` overrides the fit check and all conditions for one run.
 

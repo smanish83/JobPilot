@@ -26,6 +26,7 @@ Every application is also added to **`Job_Application_Tracker.xlsx`**, where you
 - **No duplicates.** Jobs you've already prepared or applied for are recognized by their link and skipped.
 - **Skips jobs that aren't a fit.** Before writing anything, it scores how well the job matches your real experience. A VP role, "automation" that means ATM or factory equipment, or a must-have stack you've never used scores below 70%, so it is skipped with the reason, and you save the time and API cost.
 - **Study material, when you ask.** For any job: a study guide with the topics to learn (gaps first), hands-on exercises and links to the official docs and to courses and videos on YouTube, Pluralsight, LinkedIn Learning, Coursera and Udemy, plus an optional PDF of likely interview questions with answers based on your resume.
+- **Citizenship and clearance check.** Postings that require U.S. citizenship, a green card or a security clearance can be skipped before anything is written (often before any model call), and any posting that mentions them is flagged in the terminal, the requirements document and the tracker.
 - **Configurable.** One configuration file decides whether you get a cover letter, Word or PDF (or both) for each document, the page limit, which jobs to skip (titles such as VP, on-site jobs, pay below your minimum, words like "security clearance"), whether you want study material and, optionally, your API key.
 - **Several jobs at once.** Pass several links, or a file of links, and run them one after another or in parallel.
 

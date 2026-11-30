@@ -30,7 +30,12 @@
       "Remote",
       "Hybrid"
     ],
-    "min_salary": 110000
+    "min_salary": 110000,
+    "skip_if_requires": [
+      "citizenship",
+      "green_card",
+      "security_clearance"
+    ]
   },
   "study_material": {
     "enabled": false,

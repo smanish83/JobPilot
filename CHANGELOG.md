@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.0 (2026-11-29)
+
+- **Citizenship, green card and security clearance check.** New condition `skip_if_requires` (any of `citizenship`, `green_card`, `security_clearance`): postings that require them are skipped. Clear wording ("must be a U.S. citizen", "citizens or green card holders only", "active Secret clearance required", "TS/SCI") is caught before any model call; other wording is judged by the job analysis (Required / Preferred / Not mentioned). Eligibility lists that include visa or EAD holders, and plain "no sponsorship" lines, are not treated as requirements.
+- **Flags.** Any mention is flagged in the terminal, the details and summary tables, the JobRequirements document and the tracker's Sponsorship (Posting) column, and saved in content.json (`restriction_flags`).
+- 28 new tests.
+
 ## 2.6.1 (2026-11-13)
 
 - **Fix: the Claude Code sign-in is really used.** Claude Code uses `ANTHROPIC_API_KEY` ahead of your account sign-in whenever that variable is set, so with a key set (for example with `setx`), requests still went to the API key ("Using: Claude Code CLI (the API key Claude Code uses)"). JobPilot now leaves that variable out of Claude Code's environment, so Claude Code uses your sign-in. If Claude Code has no sign-in of its own, JobPilot uses the environment key directly, as before.
