@@ -483,10 +483,48 @@ def verify(j: dict) -> None:
 # ---------------------------------------------------------------------------
 # Creating the application for one job (the normal JobPilot steps)
 # ---------------------------------------------------------------------------
+def posting_text(j: dict) -> str:
+    header = f"{j['title']} at {j['company']}\nLocation: {j['location']}\n" + (f"Pay: {j['pay']}\n" if j["pay"] else "")
+    return j["text"] if j["title"].lower() in j["text"].lower()[:400] else header + "\n" + j["text"]
+
+
+def match_resume(j: dict, base_resume: str, rules: list, by_name: dict, min_fit: int) -> tuple[bool, str]:
+    """(matches, why). Compares the posting's requirements with your resume: your conditions first (no model
+    call), then the job analysis (fit score, citizenship / green card / clearance, title, pay, arrangement).
+    A match keeps its analysis in j["analysis"], so creating the application does not analyze it again."""
+    text = posting_text(j)
+    stub = {"company": j["company"], "job_title": j["title"], "job_location": j["location"]}
+    required = {k: v for k, v in jp.required_restrictions_in_text(text).items() if k in jp.skip_restrictions()}
+    reasons = [f"requires {jp.RESTRICTION_LABELS[k].lower().replace('u.s.', 'U.S.')}" for k in required]
+    hits = jp.posting_mentions_blocked(text)
+    if hits:
+        reasons.append("posting mentions " + ", ".join(hits))
+    if reasons:
+        jp.log_not_a_fit(jp.NotAFit(stub, None, reasons), j["url"])
+        return False, "; ".join(reasons)
+    try:
+        analysis = jp.analyze_job(base_resume, text, rules)
+    except Exception as err:
+        return False, f"could not be matched ({str(err)[:120]})"
+    for prev in by_name.get(jp._same_job_name(analysis.get("company"), analysis.get("job_title")), []):
+        if jp._same_location(prev.get("location"), analysis.get("job_location")):
+            return False, "already done: " + jp.describe_previous(prev)
+    score = jp.fit_score(analysis)
+    reasons = jp.condition_failures(analysis)
+    if reasons or (min_fit and score is not None and score < min_fit):
+        err = jp.NotAFit(analysis, score, reasons)
+        jp.log_not_a_fit(err, j["url"])
+        return False, "; ".join(reasons) if reasons else f"fit {score}%: {(analysis.get('fit') or {}).get('reason', '')}"
+    fit = analysis.get("fit") or {}
+    flags = jp.describe_restrictions(analysis)
+    j["analysis"], j["fit"] = analysis, score
+    j["detail"] = (f"FLAG: {flags}. " if flags else "") + str(fit.get("reason") or "")
+    return True, j["detail"]
+
+
 def create_application(j: dict, base_resume: str, rules: list, by_name: dict, min_fit: int) -> tuple[str, str, int | None]:
     """(action, detail, fit). Runs the duplicate check, your conditions, the fit check, then writes the documents."""
-    header = f"{j['title']} at {j['company']}\nLocation: {j['location']}\n" + (f"Pay: {j['pay']}\n" if j["pay"] else "")
-    text = j["text"] if j["title"].lower() in j["text"].lower()[:400] else header + "\n" + j["text"]
+    text = posting_text(j)
     required = {k: v for k, v in jp.required_restrictions_in_text(text).items() if k in jp.skip_restrictions()}
     if required:
         return "Skipped", "requires " + ", ".join(jp.RESTRICTION_LABELS[k].lower() for k in required), None
@@ -506,7 +544,8 @@ def create_application(j: dict, base_resume: str, rules: list, by_name: dict, mi
             raise jp.NotAFit(analysis, score)
 
     try:
-        data = jp._tailor_one(text, j["url"], base_resume, rules, check, jp.study_wanted(None))
+        data = jp._tailor_one(text, j["url"], base_resume, rules, check, jp.study_wanted(None),
+                              analysis=j.get("analysis"))
         folder = jp.write_application(data)
     except jp.AlreadyDone as err:
         return "Already done", jp.describe_previous(err.previous), None
@@ -553,13 +592,11 @@ ACTION_COLORS = {"Created": "E3F4E8", "New": "FFF4D6", "Not a fit": "EEEEEE", "S
                  "Closed": "FDE7E5", "Suspicious": "FDE7E5", "Failed": "FDE7E5", "Already done": "EEEEEE"}
 
 
-def write_workbook(state: dict) -> Path | None:
-    from openpyxl import Workbook
+MATCHED_ACTIONS = ("New", "Created")
+
+
+def _fill_sheet(ws, rows: list[dict]):
     from openpyxl.styles import Alignment, Font, PatternFill
-    path = jp.OUTPUT_DIR.resolve().parent / RESULTS_NAME
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Jobs Found"
     for col, (name, width) in enumerate(COLUMNS, 1):
         cell = ws.cell(row=1, column=col, value=name)
         cell.font = Font(bold=True, color="FFFFFF")
@@ -568,7 +605,6 @@ def write_workbook(state: dict) -> Path | None:
         ws.column_dimensions[cell.column_letter].width = width
     ws.freeze_panes = "E2"
     today = date.today()
-    rows = sorted(state.values(), key=lambda r: (r.get("found", ""), r.get("posted", "")), reverse=True)
     for r, entry in enumerate(rows, 2):
         posted = parse_date(entry.get("posted"))
         values = [entry.get("found", ""), posted, (today - posted).days if posted else "", entry.get("title", ""),
@@ -590,8 +626,23 @@ def write_workbook(state: dict) -> Path | None:
         if color:
             ws.cell(row=r, column=13).fill = PatternFill("solid", fgColor=color)
     ws.auto_filter.ref = ws.dimensions
+
+
+def write_workbook(state: dict) -> Path | None:
+    from openpyxl import Workbook
+    path = jp.OUTPUT_DIR.resolve().parent / RESULTS_NAME
+    wb = Workbook()
+    rows = sorted(state.values(), key=lambda r: (r.get("found", ""), r.get("posted", "")), reverse=True)
+    ws = wb.active
+    ws.title = "Jobs Found"
+    _fill_sheet(ws, [r for r in rows if r.get("action") in MATCHED_ACTIONS])
+    _fill_sheet(wb.create_sheet("Not Matched to Resume"), [r for r in rows if r.get("action") not in MATCHED_ACTIONS])
     notes = wb.create_sheet("How to read this")
     for line in ["Made by  jobpilot search. It is rebuilt on every search; keep your own notes in the tracker.",
+                 "Jobs Found: only jobs whose requirements were matched against your resume and passed (Fit % and "
+                 "the reason are shown), plus the applications created from them.",
+                 "Not Matched to Resume: postings that could not be opened for matching, closed postings and ones "
+                 "with warning signs. Jobs that were matched and did not fit are in applications/skipped_not_a_fit.csv.",
                  "One row per job. The same job found on several sites is one row (see Also Listed At).",
                  "Jobs already in your tracker or applications folder are not listed.",
                  "Action: Created = documents are in the applications folder and the tracker. New = listed only "
@@ -660,6 +711,9 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
           f"{seen_before} listed by an earlier search, {len(new)} new.")
 
     # Jobs listed earlier but not yet created (limit reached, or a list-only run) get another chance while fresh.
+    if cfg["match_resume"]:  # jobs listed before resume matching existed are forgotten and matched afresh
+        for key in [k for k, v in state.items() if v.get("action") == "New" and not v.get("analysis")]:
+            del state[key]
     waiting = [dict(v, posted=parse_date(v.get("posted")), text=v.get("text", ""), description=v.get("text", ""))
                for v in state.values() if v.get("action") == "New" and v.get("posting", "").startswith("Open")
                and parse_date(v.get("posted")) and (today - parse_date(v.get("posted"))).days <= int(cfg["max_age_days"])
@@ -686,6 +740,37 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
         else:
             j["action"], j["detail"] = "New", ""
 
+    for j in new:
+        if j["action"] == "New" and not (j["posting"].startswith("Open") and len(j.get("text", "")) >= 400):
+            j["action"] = "Not checked"
+            j["detail"] = "the posting could not be opened, so it was not matched to your resume; open the link yourself"
+
+    base_resume = jp.BASE_TEXT.read_text(encoding="utf-8") if jp.BASE_TEXT.exists() else ""
+    rules = jp.load_rules()
+    try:
+        min_fit = int(float(jp.cfg("conditions.min_fit_score") or 0))
+    except (TypeError, ValueError):
+        min_fit = 70
+    not_matching = 0
+    to_match = [j for j in new if j["action"] == "New"]
+    if cfg["match_resume"] and to_match:
+        if not base_resume:
+            sys.exit('No base resume yet, so jobs cannot be matched. Run:  jobpilot setup --resume "My_Resume.docx"')
+        jp.check_api_key()
+        checks = max(0, int(cfg["max_checks_per_run"]))
+        print(f"\nMatching {min(len(to_match), checks)} posting(s) against your resume (minimum fit {min_fit}%)...")
+        for n, j in enumerate(to_match, 1):
+            if n > checks:  # left for the next search: not listed until it has been matched
+                new.remove(j)
+                continue
+            ok, why = match_resume(j, base_resume, rules, by_name, min_fit)
+            print(f"  {'MATCH   ' if ok else 'no match'} {j['title']} at {j['company']}: {why[:110]}")
+            if not ok:
+                not_matching += 1
+                new.remove(j)
+        if len(to_match) > checks:
+            print(f"  {len(to_match) - checks} more will be matched by the next search (max_checks_per_run is {checks}).")
+
     create = cfg["auto_create"] and not list_only
     cap = int(limit if limit is not None else cfg["max_applications_per_run"])
     ready = [j for j in waiting + new if j.get("action") == "New" and j["posting"].startswith("Open")
@@ -693,15 +778,9 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
     created = 0
     if create and ready:
         jp.check_api_key()
-        base_resume = jp.BASE_TEXT.read_text(encoding="utf-8") if jp.BASE_TEXT.exists() else ""
         if not base_resume:
             print('No base resume yet, so no applications were created. Run:  jobpilot setup --resume "My_Resume.docx"')
         else:
-            rules = jp.load_rules()
-            try:
-                min_fit = int(float(jp.cfg("conditions.min_fit_score") or 0))
-            except (TypeError, ValueError):
-                min_fit = 70
             print(f"\nCreating applications for up to {cap} of {len(ready)} open, matching jobs...")
             for j in ready:
                 if created >= cap:
@@ -730,23 +809,27 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
                       "posting": j.get("posting", ""), "company_check": j.get("company_check", ""),
                       "company_why": j.get("company_why", ""), "action": j["action"], "fit": j.get("fit"),
                       "detail": j.get("detail", ""), "pay": j.get("pay", ""), "kind": j.get("kind", ""),
+                      "analysis": j.get("analysis") if j["action"] == "New" else None,
                       "text": j.get("text", "")[:20000] if j["action"] == "New" else ""}
     save_state(state)
     path = write_workbook(state)
 
     rows = [[j["action"], j["company"], j["title"], j["location"], ", ".join(j.get("sources", [])),
-             (today - j["posted"]).days if j["posted"] else "", j.get("company_check", ""), j.get("detail", "")]
+             (today - j["posted"]).days if j["posted"] else "", f"{j['fit']}%" if j.get("fit") is not None else "-",
+             j.get("detail", "")]
             for j in waiting + new]
     if rows:
         print()
-        jp.print_table(["Result", "Company", "Job title", "Location", "Found on", "Days", "Company", "Details"], rows,
-                       title=f"Jobs from this search: {created} created, {len(rows)} listed")
+        jp.print_table(["Result", "Company", "Job title", "Location", "Found on", "Days", "Fit", "Details"], rows,
+                       title=f"Jobs from this search: {created} created, {len(rows)} listed"
+                             + (f", {not_matching} did not match your resume (see {jp.skip_log_path()})" if not_matching else ""))
     else:
-        print("\nNo new jobs this time.")
+        print("\nNo new jobs this time."
+              + (f" {not_matching} new posting(s) did not match your resume (see {jp.skip_log_path()})." if not_matching else ""))
     if path:
         print(f"\nThe list with every link: {path}")
     return {"report": report, "found": len(found), "kept": len(kept), "merged": len(merged), "new": len(new),
-            "created": created, "left_out": left_out, "workbook": str(path) if path else ""}
+            "created": created, "not_matching": not_matching, "left_out": left_out, "workbook": str(path) if path else ""}
 
 
 # ---------------------------------------------------------------------------

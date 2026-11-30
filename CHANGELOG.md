@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.11.0 (2026-11-29)
+
+- **Jobs are matched to your resume before they are listed.** The search now runs the job analysis on every new, open posting and adds it to `Job_Search_Results.xlsx` only if it passes your conditions and the minimum fit score; the fit % and reason are shown. Postings that don't match go to `skipped_not_a_fit.csv` and are not matched again. The analysis is reused when the application is created, so nothing is analyzed twice.
+- The workbook has two sheets: **Jobs Found** (matched jobs and created applications) and **Not Matched to Resume** (postings that could not be opened, closed or suspicious ones).
+- New settings: `job_search.match_resume` and `max_checks_per_run`.
+
 ## 2.10.0 (2026-11-29)
 
 - **Job search by area.** New `job_search.local_area` (center, `radius_miles`, `places`, `states`) and `include_remote`: the search keeps jobs near you, whatever the work arrangement, plus remote jobs open to the whole country. LinkedIn and Adzuna are searched by distance around the center; for other sites a posting's city is matched against `places`. Also in the window's Settings tab.

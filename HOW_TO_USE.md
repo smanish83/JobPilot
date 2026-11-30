@@ -390,8 +390,9 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 2. **Merges duplicates.** The same job on LinkedIn and on another site becomes one entry, matched by link or by company, title and place.
 3. **Leaves out what you've handled:** jobs in your tracker or `applications` folder, jobs skipped before as not a fit, and jobs an earlier search already listed.
 4. **Checks each posting.** It opens the link: is the job still there and still taking applications? It also screens the posting for common scam signs (contact only through a chat app, fees you pay, requests for your SSN or bank details, applications to a personal email address, a hidden company name).
-5. **Writes `Job_Search_Results.xlsx`** next to your tracker: date found, date posted, title, company, location, the sites, a link to the posting (and the other listing), the posting and company checks, what JobPilot did and why.
-6. **Creates applications** for open, genuine-looking postings, through the normal JobPilot steps: duplicate check, your conditions (including citizenship / green card / clearance), the fit score, then the resume, cover letter and requirements document. At most `max_applications_per_run` per search; the rest wait for the next search.
+5. **Matches each posting to your resume before listing it.** The posting's requirements are compared with your base resume, the same way `tailor` does in its first step: your conditions (citizenship / green card / clearance, title, pay, arrangement) and the fit score. Only jobs at or above `min_fit_score` go on the list. Ones that don't match are recorded in `applications\skipped_not_a_fit.csv` with the reason, and are not matched again.
+6. **Writes `Job_Search_Results.xlsx`** next to your tracker. The **Jobs Found** sheet has only the jobs that matched: date found, date posted, title, company, location, the sites, a link to the posting (and the other listing), the checks, the fit % and why it fits. The **Not Matched to Resume** sheet has postings that could not be opened for matching, closed postings and ones with warning signs.
+7. **Creates applications** for the matched jobs: resume, cover letter and requirements document, reusing the match from step 5. At most `max_applications_per_run` per search; the rest wait for the next search.
 
 **Where.** With `local_area` set, a job is kept when it is **near you** (any arrangement: on-site, hybrid or remote) **or remote** for the whole country (if `include_remote` is on). Everything else is left out as "outside your area". JobPilot has no map: for sites that only give a city name, a job counts as near you when that city is in `places`, so add any suburb you find missing.
 
@@ -423,6 +424,8 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `title_must_include_any`, `title_exclude` | QA / SDET / Test words; Manager, Director, Intern... | A posting's title must contain one of the first list and none of the second |
 | `exclude_companies` | `[]` | Companies you never want listed |
 | `verify_postings` | `true` | Open each posting to check it and the company |
+| `match_resume` | `true` | Match every posting against your resume before it is listed (one model call per posting) |
+| `max_checks_per_run` | `25` | Resume matches per search; more new postings wait for the next search |
 | `auto_create` | `true` | Create applications for good matches (`false` = list only) |
 | `max_applications_per_run` | `5` | Limit per search, to control cost |
 | `schedule_times` | `["08:00", "13:00", "18:00"]` | When the automatic searches run (24-hour times; two, three or more) |
@@ -434,7 +437,8 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 - The company check is a screen for warning signs, **not proof** that a company is real. Look a company up before sharing personal details.
 - A posting that can't be opened for checking is listed as *Could not check* and is not created automatically.
 - Close `Job_Search_Results.xlsx` before a search; if it is open, the results are kept and written next time.
-- Automatic runs create applications without asking, so each one uses your Claude connection. Lower `max_applications_per_run`, or set `auto_create` to `false`, if you'd rather review the list first.
+- Matching uses your Claude connection: one call per new posting, plus two more for each application created. `max_checks_per_run` and `max_applications_per_run` limit both.
+- Automatic runs create applications without asking. Lower `max_applications_per_run`, or set `auto_create` to `false`, if you'd rather review the list first.
 
 ## 17. FAQ
 

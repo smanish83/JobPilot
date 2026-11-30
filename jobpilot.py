@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.10.0"
+__version__ = "2.11.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -144,6 +144,8 @@ DEFAULT_SETTINGS = {
         "countries_ok": ["United States", "USA", "US", "U.S.", "North America", "Americas", "Worldwide", "Anywhere",
                          "Global", "Remote"],     # for remote boards: where the job may be done from
         "verify_postings": True,                 # open each posting: still there? company looks genuine?
+        "match_resume": True,                    # list a job only after it is matched against your resume
+        "max_checks_per_run": 25,                # resume matches per search (one model call each)
         "auto_create": True,                     # create the applications for good matches
         "max_applications_per_run": 5,
         "max_results_per_source": 60,
@@ -1027,15 +1029,29 @@ def _check_letter(d: dict):
     return None
 
 
-def generate(base_resume: str, job_text: str, rules_text: str = "", after_analysis=None) -> dict:
+def analyze_job(base_resume: str, job_text: str, rules: list[dict]) -> dict:
+    """Step 1 by itself: the job broken down and matched against the resume (fit score, gaps, restrictions).
+    The result can be passed to _tailor_one(analysis=...) later, so the job is not analyzed twice."""
+    shared = (f"<base_resume>\n{base_resume}\n</base_resume>\n\n{rules_prompt(active_rules(rules, job_text))}"
+              f"<job_posting>\n{job_text}\n</job_posting>\n\n")
+    analysis = _ask_json(make_client(), ANALYZE_PROMPT, shared + "Analyze this job against the resume.",
+                         _check_analysis, "job analysis")
+    analysis["job_description_raw"] = job_text
+    return analysis
+
+
+def generate(base_resume: str, job_text: str, rules_text: str = "", after_analysis=None, analysis=None) -> dict:
     client = make_client()
     shared = (f"<base_resume>\n{base_resume}\n</base_resume>\n\n{rules_text}"
               f"<job_posting>\n{job_text}\n</job_posting>\n\n")
 
     steps = 3 if cfg("documents.cover_letter", True) else 2
-    log(f"  1/{steps} Analyzing the job posting...")
-    analysis = _ask_json(client, ANALYZE_PROMPT, shared + "Analyze this job against the resume.",
-                         _check_analysis, "job analysis")
+    if analysis is None:
+        log(f"  1/{steps} Analyzing the job posting...")
+        analysis = _ask_json(client, ANALYZE_PROMPT, shared + "Analyze this job against the resume.",
+                             _check_analysis, "job analysis")
+    else:
+        log(f"  1/{steps} Job analysis: already done when the job was matched to your resume.")
     if after_analysis:
         analysis["job_description_raw"] = job_text  # the restriction check reads the posting itself too
         after_analysis(analysis)  # may raise AlreadyDone: stops before the resume and cover letter
@@ -3269,12 +3285,13 @@ def study_wanted(args=None) -> tuple[bool, bool]:
 
 
 def _tailor_one(job_text: str, source: str, base_resume: str, rules: list[dict], check=None,
-                study: tuple[bool, bool] = (False, False)) -> dict:
+                study: tuple[bool, bool] = (False, False), analysis: dict | None = None) -> dict:
     """The model work for one job (safe to run in parallel threads)."""
     active = active_rules(rules, job_text)
     for rule in active:
         log(f"Experience rule on: {rule['name']} (posting mentions {', '.join(rule['matched'])})")
-    data = normalize_data(generate(base_resume, job_text, rules_prompt(active), after_analysis=check))
+    data = normalize_data(generate(base_resume, job_text, rules_prompt(active), after_analysis=check,
+                                   analysis=analysis))
     data = apply_rules(data, active)
     # only keywords you have used at work (not ones you have only studied)
     boosted = ats_boost(data, without_learning_section(base_resume) + " " + rules_facts(active))

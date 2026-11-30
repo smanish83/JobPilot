@@ -26,8 +26,19 @@ def linkedin_card(job_id, title, company, place, days_ago):
 
 
 @pytest.fixture
-def sites(jp, monkeypatch):
-    """Fake job sites. Change the dict in a test to change what a site returns."""
+def sites(jp, monkeypatch, fake_model):
+    """Fake job sites. Change the dict in a test to change what a site returns.
+    The resume match (the job analysis) answers with the test analysis, for the job it was given."""
+    def analyze(base_resume, text, rules):
+        first, second = text.splitlines()[:2]
+        title, _, company = first.partition(" at ")
+        fake_model.calls.append("ANALYZE_PROMPT")
+        return {**json.loads(json.dumps(fake_model.analysis)), "company": company, "job_title": title,
+                "job_location": second.replace("Location: ", ""), "job_description_raw": text}
+
+    monkeypatch.setattr(jp, "analyze_job", analyze)
+    monkeypatch.setattr(js, "posting_text",
+                        lambda j: f"{j['title']} at {j['company']}\nLocation: {j['location']}\n\n{j['text']}")
     data = {
         "linkedin": linkedin_card(4000000001, "Senior SDET", "Example Corp", "Remote (US)", 1)
         + linkedin_card(4000000002, "QA Automation Engineer", "Northwind Health", "Dallas, TX", 3)
@@ -134,6 +145,7 @@ def test_search_lists_new_jobs_in_excel(jp, sites, capsys):
     assert example["Job Link"].hyperlink.target.startswith("https://www.linkedin.com/jobs/view/")
     assert example["Also Listed At"].hyperlink.target == "https://remotive.com/remote-jobs/qa/senior-sdet-1"
     assert example["Posting"].value == "Open" and example["Company Check"].value == "OK"
+    assert example["Fit %"].value == 88 and "Core Playwright" in example["Details"].value   # matched to the resume
     assert example["Age (days)"].value == 2 or example["Age (days)"].value == 1
 
 
@@ -165,7 +177,11 @@ def test_closed_and_suspicious_postings_are_not_created(jp, sites, fake_model):
     assert rows["Northwind Health"]["action"] == "Closed"
     assert rows["Fabrikam"]["action"] == "Suspicious"
     assert rows["Example Corp"]["action"] == "Created" and result["created"] == 1
-    assert fake_model.calls == ["ANALYZE_PROMPT", "RESUME_PROMPT", "COVER_LETTER_PROMPT"]   # only the good one
+    # only the good one is matched and created, and its analysis is used again, not repeated
+    assert fake_model.calls == ["ANALYZE_PROMPT", "RESUME_PROMPT", "COVER_LETTER_PROMPT"]
+    wb = load_workbook(result["workbook"])
+    assert [r[4] for r in wb["Jobs Found"].iter_rows(min_row=2, values_only=True)] == ["Example Corp"]
+    assert {r[4] for r in wb["Not Matched to Resume"].iter_rows(min_row=2, values_only=True)} == {"Northwind Health", "Fabrikam"}
 
 
 def test_closed_on_one_site_but_open_on_the_other(jp, sites):
@@ -180,18 +196,17 @@ def test_created_applications_go_through_the_normal_checks(jp, sites, fake_model
     configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin", "remotive"], "auto_create": True})
     fake_model.analysis["fit"] = {"score": 30, "blockers": [], "reason": "Mostly hardware."}
     result = js.run_search()
-    assert result["created"] == 0
-    assert {v["action"] for v in history().values()} == {"Not a fit"}
+    assert result["created"] == 0 and result["not_matching"] == 3
+    assert history() == {}                                # nothing that fails the match reaches the list
     assert "Mostly hardware." in Path("applications/skipped_not_a_fit.csv").read_text(encoding="utf-8-sig")
+    fake_model.calls.clear()
+    again = js.run_search()                               # and they are not matched (paid for) a second time
+    assert fake_model.calls == [] and again["new"] == 0
 
 
 def test_created_application_keeps_the_link_and_is_not_repeated(jp, sites, fake_model):
     configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True,
                               "max_applications_per_run": 1})
-    companies = iter(["Example Corp", "Northwind Health"])
-    base_reply = fake_model.reply_for
-    fake_model.reply_for = lambda system: ({**base_reply(system), "company": next(companies), "job_title": "Senior SDET"}
-                                           if system == jp.ANALYZE_PROMPT else base_reply(system))
     first = js.run_search()
     assert first["created"] == 1
     waiting = [v for v in history().values() if v["action"] == "New"]
@@ -209,7 +224,8 @@ def test_created_application_keeps_the_link_and_is_not_repeated(jp, sites, fake_
 def test_list_only_creates_nothing(jp, sites, fake_model):
     configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True})
     js.run_search(list_only=True)
-    assert fake_model.calls == [] and {v["action"] for v in history().values()} == {"New"}
+    assert fake_model.calls == ["ANALYZE_PROMPT", "ANALYZE_PROMPT"]      # matched to the resume, nothing written
+    assert {v["action"] for v in history().values()} == {"New"} and all(v["fit"] == 88 for v in history().values())
 
 
 def test_citizenship_requirement_is_skipped_without_a_model_call(jp, sites, fake_model):
@@ -219,8 +235,8 @@ def test_citizenship_requirement_is_skipped_without_a_model_call(jp, sites, fake
     configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True},
               conditions={"skip_if_requires": ["citizenship"]})
     js.run_search()
-    assert fake_model.calls == []
-    assert all(v["action"] == "Skipped" and "citizenship" in v["detail"] for v in history().values())
+    assert fake_model.calls == [] and history() == {}
+    assert "requires U.S. citizenship" in Path("applications/skipped_not_a_fit.csv").read_text(encoding="utf-8-sig")
 
 
 def test_search_command_and_settings(jp, sites, run, capsys):
@@ -309,7 +325,35 @@ def test_waiting_jobs_are_judged_again_when_the_area_changes(jp, sites, fake_mod
     configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True})
     js.run_search(list_only=True)                         # nationwide: Example (Remote) and Northwind (Dallas) wait
     assert len(history()) == 2
+    fake_model.calls.clear()
     configure(jp, job_search={"titles": ["Senior SDET"], "sources": [], "auto_create": True, "include_remote": False,
                               "local_area": {"center": "Seattle, WA", "radius_miles": 40, "places": ["Seattle"]}})
     result = js.run_search()
     assert result["created"] == 0 and fake_model.calls == [] and history() == {}
+
+
+def test_posting_that_cannot_be_opened_is_kept_apart(jp, sites, fake_model):
+    _, pages = sites
+    pages["https://www.linkedin.com/jobs/view/qa-automation-engineer-at-x-4000000002"] = ("unknown", "")
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True})
+    result = js.run_search()
+    rows = by_company()
+    assert rows["Northwind Health"]["action"] == "Not checked" and rows["Example Corp"]["action"] == "Created"
+    wb = load_workbook(result["workbook"])
+    assert [r[4] for r in wb["Not Matched to Resume"].iter_rows(min_row=2, values_only=True)] == ["Northwind Health"]
+
+
+def test_only_so_many_matches_per_search(jp, sites, fake_model):
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin", "remotive"], "auto_create": False,
+                              "max_checks_per_run": 2})
+    first = js.run_search()
+    assert fake_model.calls.count("ANALYZE_PROMPT") == 2 and len(history()) == 2
+    second = js.run_search()                              # the third one is matched by the next search
+    assert second["new"] == 1 and len(history()) == 3
+
+
+def test_matching_can_be_switched_off(jp, sites, fake_model):
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": False,
+                              "match_resume": False})
+    js.run_search()
+    assert fake_model.calls == [] and len(history()) == 2
