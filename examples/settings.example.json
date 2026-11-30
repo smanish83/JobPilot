@@ -57,10 +57,21 @@
       "QA Automation Engineer",
       "Software Engineer in Test"
     ],
-    "locations": [
-      "United States"
-    ],
-    "remote_only": false,
+    "local_area": {
+      "center": "Austin, TX",
+      "radius_miles": 30,
+      "places": [
+        "Austin",
+        "Round Rock",
+        "Cedar Park",
+        "Pflugerville"
+      ],
+      "states": [
+        "TX",
+        "Texas"
+      ]
+    },
+    "include_remote": true,
     "max_age_days": 7,
     "auto_create": true,
     "max_applications_per_run": 5,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.10.0 (2026-11-29)
+
+- **Job search by area.** New `job_search.local_area` (center, `radius_miles`, `places`, `states`) and `include_remote`: the search keeps jobs near you, whatever the work arrangement, plus remote jobs open to the whole country. LinkedIn and Adzuna are searched by distance around the center; for other sites a posting's city is matched against `places`. Also in the window's Settings tab.
+
 ## 2.9.0 (2026-11-29)
 
 - **Job search.** `jobpilot search` finds postings up to 7 days old on LinkedIn, Remotive, Remote OK, Jobicy, Himalayas, The Muse, Adzuna (free key) and the Greenhouse / Lever / Ashby career pages you name. The same job on several sites is merged into one entry; jobs already in the tracker, skipped before or listed by an earlier search are left out.

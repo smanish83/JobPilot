@@ -258,3 +258,48 @@ def test_schedule_elsewhere_prints_crontab_lines(jp, monkeypatch, capsys):
     js.schedule()
     out = capsys.readouterr().out
     assert "crontab" in out and out.count(" search >> ") == 3
+
+
+# --- where: your area plus remote ----------------------------------------------------------------------
+DFW = {"center": "Dallas-Fort Worth Metroplex", "radius_miles": 40, "places": ["Dallas", "Plano", "Arlington", "Fort Worth"],
+       "states": ["TX", "Texas"]}
+
+
+@pytest.mark.parametrize("location, source, kind, kept", [
+    ("Plano, TX", "The Muse", "", True),                 # a city in your list
+    ("Arlington, VA", "The Muse", "", False),            # same city name, another state
+    ("Austin, TX", "The Muse", "", False),               # Texas, but outside your area
+    ("Southlake, TX", "LinkedIn", "local", True),        # the site's own 40-mile search found it
+    ("United States", "LinkedIn", "remote", True),       # from the remote search
+    ("Remote - US", "Greenhouse", "", True),
+    ("New York, NY", "Greenhouse", "", False),
+    ("USA", "Remotive", "", True),
+    ("Germany", "Remotive", "", False)])
+def test_local_area_or_remote(jp, location, source, kind, kept):
+    configure(jp, job_search={"local_area": DFW, "include_remote": True})
+    assert js.place_ok(entry(location=location, source=source, kind=kind), js.settings()) is kept
+
+
+def test_remote_can_be_switched_off(jp):
+    configure(jp, job_search={"local_area": DFW, "include_remote": False})
+    cfg = js.settings()
+    assert not js.place_ok(entry(location="United States", kind="remote"), cfg)
+    assert js.place_ok(entry(location="Dallas, TX"), cfg)
+
+
+def test_linkedin_searches_your_area_and_remote(jp, sites, monkeypatch):
+    urls = []
+    real = js.http_get
+    monkeypatch.setattr(js, "http_get", lambda url, **kw: urls.append(url) or real(url, **kw))
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": False,
+                              "local_area": DFW, "include_remote": True})
+    js.run_search(list_only=True)
+    first_pages = [u for u in urls if "start=0" in u]
+    assert any("Dallas-Fort+Worth+Metroplex" in u and "distance=40" in u for u in first_pages)
+    assert any("United+States" in u and "f_WT=2" in u for u in first_pages)
+
+
+def test_without_an_area_the_old_settings_still_work(jp):
+    configure(jp, job_search={"locations": ["United States"], "remote_only": True})
+    cfg = js.settings()
+    assert js.place_ok(entry(location="Remote"), cfg) and not js.place_ok(entry(location="Boston, MA", source="The Muse"), cfg)

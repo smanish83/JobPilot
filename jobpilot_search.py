@@ -76,8 +76,9 @@ def text_of(html) -> str:
     return jp.html_to_text(str(html)) if html else ""
 
 
-def job(source, title, company, url, posted, location="", description="", pay="") -> dict:
-    return {"source": source, "title": str(title or "").strip(), "company": str(company or "").strip(),
+def job(source, title, company, url, posted, location="", description="", pay="", kind="") -> dict:
+    """kind: "local" when a site's own distance search found it near you, "remote" from a remote-jobs search."""
+    return {"kind": kind, "source": source, "title": str(title or "").strip(), "company": str(company or "").strip(),
             "url": str(url or "").strip(), "posted": posted, "location": str(location or "").strip(),
             "description": str(description or "").strip(), "pay": str(pay or "").strip()}
 
@@ -85,16 +86,28 @@ def job(source, title, company, url, posted, location="", description="", pay=""
 # ---------------------------------------------------------------------------
 # The sites. Each returns a list of job() entries; a failure in one never stops the others.
 # ---------------------------------------------------------------------------
+def local_area(cfg: dict) -> dict:
+    area = cfg.get("local_area") or {}
+    return area if str(area.get("center") or "").strip() else {}
+
+
 def from_linkedin(cfg: dict) -> list[dict]:
     from bs4 import BeautifulSoup
     found = []
     seconds = int(cfg["max_age_days"]) * 86400
+    area = local_area(cfg)
+    if area:  # one search around you, one for remote jobs anywhere in the country
+        searches = [(area["center"], f"&distance={int(float(area.get('radius_miles') or 25))}", "local")]
+        if cfg["include_remote"]:
+            searches.append(("United States", "&f_WT=2", "remote"))
+    else:
+        searches = [(place, "&f_WT=2" if cfg["remote_only"] else "", "remote" if cfg["remote_only"] else "")
+                    for place in cfg["locations"] or ["United States"]]
     for title in cfg["titles"]:
-        for place in cfg["locations"] or ["United States"]:
+        for place, extra, kind in searches:
             for start in (0, 25):
                 url = ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
-                       f"?keywords={quote_plus(title)}&location={quote_plus(place)}&f_TPR=r{seconds}&start={start}"
-                       + ("&f_WT=2" if cfg["remote_only"] else ""))
+                       f"?keywords={quote_plus(title)}&location={quote_plus(place)}&f_TPR=r{seconds}&start={start}{extra}")
                 cards = BeautifulSoup(http_get(url, as_json=False), "html.parser").select("li")
                 for card in cards:
                     link = card.select_one("a.base-card__full-link, a[href*='/jobs/view/']")
@@ -108,7 +121,7 @@ def from_linkedin(cfg: dict) -> list[dict]:
                                      company.get_text(" ", strip=True) if company else "",
                                      link.get("href", "").split("?")[0],
                                      parse_date(when.get("datetime") if when else None) or date.today(),
-                                     where.get_text(" ", strip=True) if where else ""))
+                                     where.get_text(" ", strip=True) if where else "", kind=kind))
                 if len(cards) < 25:
                     break
                 time.sleep(1)  # be polite to the site
@@ -175,9 +188,16 @@ def from_adzuna(cfg: dict) -> list[dict]:
     if not (cfg["adzuna_app_id"] and cfg["adzuna_app_key"]):
         raise LookupError("not set up: add your free adzuna_app_id and adzuna_app_key (developer.adzuna.com)")
     found = []
+    area = local_area(cfg)
+    if area:
+        city = re.split(r"[-,/]", str(area["center"]))[0].strip()
+        km = round(float(area.get("radius_miles") or 25) * 1.609)
+        searches = [(f"&where={quote_plus(city)}&distance={km}", "local")] + ([("", "")] if cfg["include_remote"] else [])
+    else:
+        searches = [("" if place.lower() in ("united states", "usa", "us", "remote") else f"&where={quote_plus(place)}", "")
+                    for place in cfg["locations"] or [""]]
     for title in cfg["titles"]:
-        for place in cfg["locations"] or [""]:
-            where = "" if place.lower() in ("united states", "usa", "us", "remote") else f"&where={quote_plus(place)}"
+        for where, kind in searches:
             data = http_get("https://api.adzuna.com/v1/api/jobs/us/search/1"
                             f"?app_id={cfg['adzuna_app_id']}&app_key={cfg['adzuna_app_key']}&results_per_page=50"
                             f"&what={quote_plus(title)}{where}&max_days_old={int(cfg['max_age_days'])}"
@@ -187,7 +207,8 @@ def from_adzuna(cfg: dict) -> list[dict]:
                        if j.get("salary_min") and j.get("salary_max") and not j.get("salary_is_predicted") == "1" else "")
                 found.append(job("Adzuna", j.get("title"), (j.get("company") or {}).get("display_name"),
                                  j.get("redirect_url"), parse_date(j.get("created")),
-                                 (j.get("location") or {}).get("display_name"), text_of(j.get("description")), pay))
+                                 (j.get("location") or {}).get("display_name"), text_of(j.get("description")), pay,
+                                 kind=kind))
     return found
 
 
@@ -240,6 +261,9 @@ def collect(cfg: dict) -> tuple[list[dict], dict]:
         if str(name).lower() in ("greenhouse", "lever", "ashby") and not cfg["company_boards"].get(str(name).lower()):
             report[name] = "no companies listed (job_search.company_boards)"
             continue
+        if local_area(cfg) and not cfg["include_remote"] and str(name).lower() in ("remotive", "remoteok", "jobicy", "himalayas"):
+            report[name] = "skipped (include_remote is off)"
+            continue
         try:
             got = fetch(cfg)[: int(cfg["max_results_per_source"]) * max(1, len(cfg["titles"]))]
             jobs += got
@@ -260,12 +284,34 @@ def title_fits(title: str, cfg: dict) -> bool:
     return any(jp.keyword_in(str(w), title) for w in cfg["title_must_include_any"])
 
 
-def place_ok(j: dict, cfg: dict) -> bool:
+def in_local_area(where: str, area: dict) -> bool:
+    """Does a posting's location text name one of your places (and not the same city name in another state)?"""
+    states = [str(s).strip().lower() for s in area.get("states") or [] if str(s).strip()]
+    if states:
+        codes = re.findall(r",\s*([A-Z]{2})\b", where)
+        if codes and not any(c.lower() in states for c in codes):
+            return False
+    names = [str(area.get("center") or "")] + [str(p) for p in area.get("places") or []]
+    return any(n.strip() and jp.keyword_in(n.strip(), where) for n in names)
+
+
+def remote_in_country(j: dict, cfg: dict) -> bool:
     where = j["location"]
     if j["source"] in REMOTE_BOARDS:
         return not where or any(jp.keyword_in(str(c), where) or str(c).lower() == where.lower() for c in cfg["countries_ok"])
+    return j.get("kind") == "remote" or "remote" in where.lower() or "remote" in j["title"].lower()
+
+
+def place_ok(j: dict, cfg: dict) -> bool:
+    area = local_area(cfg)
+    if area:  # near you (any work arrangement), or remote for the whole country
+        if j.get("kind") == "local" or in_local_area(j["location"], area):
+            return True
+        return bool(cfg["include_remote"]) and remote_in_country(j, cfg)
+    if j["source"] in REMOTE_BOARDS:
+        return remote_in_country(j, cfg)
     if cfg["remote_only"]:
-        return "remote" in where.lower() or j["source"] == "LinkedIn"  # LinkedIn was asked for remote jobs only
+        return "remote" in j["location"].lower() or j.get("kind") == "remote"
     return True
 
 
@@ -291,7 +337,8 @@ def name_key(j: dict) -> str:
 
 
 def _is_remote(j: dict) -> bool:
-    return "remote" in j["location"].lower() or bool({j.get("source"), *j.get("sources", [])} & REMOTE_BOARDS)
+    return (j.get("kind") == "remote" or "remote" in j["location"].lower()
+            or bool({j.get("source"), *j.get("sources", [])} & REMOTE_BOARDS))
 
 
 def same_place(a: dict, b: dict) -> bool:
@@ -572,7 +619,10 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
     cfg = settings()
     today = date.today()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])} (postings up to {cfg['max_age_days']} days old)")
+    area = local_area(cfg)
+    where = (f"within {area.get('radius_miles')} miles of {area['center']}" + (" or remote" if cfg["include_remote"] else "")
+             if area else ", ".join(cfg["locations"]) + (" (remote only)" if cfg["remote_only"] else ""))
+    print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])}\n  Where: {where}. Postings up to {cfg['max_age_days']} days old.")
     found, report = collect(cfg)
     for name, result in report.items():
         print(f"  {name:11} {result if isinstance(result, str) else str(result) + ' postings'}")

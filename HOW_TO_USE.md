@@ -393,6 +393,8 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 5. **Writes `Job_Search_Results.xlsx`** next to your tracker: date found, date posted, title, company, location, the sites, a link to the posting (and the other listing), the posting and company checks, what JobPilot did and why.
 6. **Creates applications** for open, genuine-looking postings, through the normal JobPilot steps: duplicate check, your conditions (including citizenship / green card / clearance), the fit score, then the resume, cover letter and requirements document. At most `max_applications_per_run` per search; the rest wait for the next search.
 
+**Where.** With `local_area` set, a job is kept when it is **near you** (any arrangement: on-site, hybrid or remote) **or remote** for the whole country (if `include_remote` is on). Everything else is left out as "outside your area". JobPilot has no map: for sites that only give a city name, a job counts as near you when that city is in `places`, so add any suburb you find missing.
+
 **The sites**
 
 | Site | Notes |
@@ -410,8 +412,12 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | Setting | Default | Meaning |
 |---|---|---|
 | `titles` | Senior SDET, QA Automation Engineer, Software Engineer in Test | What to search for |
-| `locations` | `["United States"]` | Places for sites that search by place |
-| `remote_only` | `false` | Only remote jobs |
+| `local_area.center` | `""` | The city or metro to search around, e.g. `"Dallas-Fort Worth Metroplex"`. Empty = no local search (the whole country, see `locations`). |
+| `local_area.radius_miles` | `40` | How far from the center. Sent to the sites that can search by distance (LinkedIn, Adzuna). |
+| `local_area.places` | `[]` | City names that count as inside your area, e.g. `["Dallas", "Plano", "Frisco"]`. Used for sites that can't search by distance, which only give a city name. |
+| `local_area.states` | `[]` | e.g. `["TX", "Texas"]`, so that "Arlington, VA" is not taken for Arlington, TX |
+| `include_remote` | `true` | Also keep remote jobs open to the whole country |
+| `locations`, `remote_only` | `["United States"]`, `false` | Used only when `local_area.center` is empty |
 | `max_age_days` | `7` | Ignore older postings |
 | `sources` | all of the above | Which sites to search |
 | `title_must_include_any`, `title_exclude` | QA / SDET / Test words; Manager, Director, Intern... | A posting's title must contain one of the first list and none of the second |

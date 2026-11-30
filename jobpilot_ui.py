@@ -609,10 +609,16 @@ legend { font-weight: 700; padding: 0 6px; }
         <fieldset><legend>Job search</legend>
           <label>Job titles to search for <span class="hint">comma separated</span></label>
           <input type="text" data-path="job_search.titles" data-type="list">
-          <label>Places <span class="hint">comma separated, e.g. United States, Dallas TX</span></label>
-          <input type="text" data-path="job_search.locations" data-type="list">
+          <label>Your area <span class="hint">city or metro to search around, e.g. Dallas-Fort Worth Metroplex; empty = whole country</span></label>
+          <input type="text" data-path="job_search.local_area.center">
+          <label>Distance (miles)</label>
+          <input type="number" min="5" max="100" data-path="job_search.local_area.radius_miles" data-type="number">
+          <label>Cities that count as your area <span class="hint">comma separated; used for sites that can't search by distance</span></label>
+          <input type="text" data-path="job_search.local_area.places" data-type="list">
+          <label>States for those cities <span class="hint">e.g. TX, Texas</span></label>
+          <input type="text" data-path="job_search.local_area.states" data-type="list">
           <div class="checks">
-            <label><input type="checkbox" data-path="job_search.remote_only"> Remote jobs only</label>
+            <label><input type="checkbox" data-path="job_search.include_remote"> Also remote jobs anywhere in the country</label>
             <label><input type="checkbox" data-path="job_search.verify_postings"> Check each posting and company</label>
             <label><input type="checkbox" data-path="job_search.auto_create"> Create applications for good matches</label>
           </div>

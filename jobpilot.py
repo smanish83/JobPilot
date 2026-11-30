@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.9.0"
+__version__ = "2.10.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -122,8 +122,15 @@ DEFAULT_SETTINGS = {
     },
     "job_search": {                      # used by  jobpilot search
         "titles": ["Senior SDET", "QA Automation Engineer", "Software Engineer in Test"],  # what to search for
-        "locations": ["United States"],          # for sites that search by place (LinkedIn, Adzuna)
-        "remote_only": False,
+        "local_area": {                          # jobs near you, whether on-site, hybrid or remote
+            "center": "",                        # e.g. "Dallas-Fort Worth Metroplex" or "Austin, TX" ("" = no local search)
+            "radius_miles": 40,                  # sent to the sites that can search by distance
+            "places": [],                        # city names that count as inside your area, e.g. ["Dallas", "Plano"]
+            "states": [],                        # e.g. ["TX", "Texas"]: "Arlington, VA" then does not count
+        },
+        "include_remote": True,                  # also remote jobs open to the whole country
+        "locations": ["United States"],          # used only when local_area.center is empty
+        "remote_only": False,                    # used only when local_area.center is empty
         "max_age_days": 7,                       # ignore postings older than this
         "sources": ["linkedin", "remotive", "remoteok", "jobicy", "himalayas", "themuse", "adzuna",
                     "greenhouse", "lever", "ashby"],
@@ -2704,7 +2711,11 @@ def cmd_settings(args):
         print(f"{indent}{name:{width}} = {_show(value)}\n{indent}{'':{width}}   {label}")
     js = cfg("job_search", {}) or {}
     print("  [job_search]  (jobpilot search)")
-    for name in ("titles", "locations", "max_age_days", "sources", "auto_create", "max_applications_per_run",
+    area = js.get("local_area") or {}
+    print(f"    {'where':32} = " + (f"{area.get('center')} within {area.get('radius_miles')} miles"
+                                     + (" + remote" if js.get("include_remote") else "") if area.get("center")
+                                     else _show(js.get("locations"))))
+    for name in ("titles", "max_age_days", "sources", "auto_create", "max_applications_per_run",
                  "schedule_times"):
         print(f"    {name:32} = {_show(js.get(name))}")
     print("    (more options in the file: title filters, company_boards, adzuna keys, verify_postings)")
