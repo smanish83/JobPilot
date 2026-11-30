@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import jobpilot as jp
 
 SCRIPT = Path(jp.__file__).resolve()
-ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status"}
+ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status", "followups"}
 MAX_BODY = 2_000_000  # bytes; a pasted job description is far smaller
 
 
@@ -540,6 +540,7 @@ legend { font-weight: 700; padding: 0 6px; }
       <button class="secondary" id="refresh-apps">Refresh</button>
       <button class="secondary" id="track">Rebuild tracker</button>
       <button class="secondary" id="status-update" title="Reads replies in your Gmail: confirmations, rejections, interview invites">Update statuses from email</button>
+      <button class="secondary" id="followups" title="Writes Job_Followup_Emails.xlsx for interviews and applications waiting on a recruiter">Write follow-up emails</button>
       <span class="count" id="apps-count"></span>
     </div>
     <div class="table-wrap"><table>
@@ -715,7 +716,7 @@ async function startRun(request) {
   } catch (err) { toast(err.message); }
 }
 function setBusy(busy) {
-  ["run", "check", "track", "search-run", "search-list", "status-update"].forEach((id) => { $(id).disabled = busy; });
+  ["run", "check", "track", "search-run", "search-list", "status-update", "followups"].forEach((id) => { $(id).disabled = busy; });
   $("run-state").textContent = busy ? "Working..." : "";
 }
 async function poll(id, offset) {
@@ -748,6 +749,7 @@ $("run").addEventListener("click", () => {
 });
 $("check").addEventListener("click", () => startRun({ command: "check" }));
 $("status-update").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "status" }); });
+$("followups").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "followups" }); });
 $("search-run").addEventListener("click", () => startRun({ command: "search" }));
 $("search-list").addEventListener("click", () => startRun({ command: "search", list_only: true }));
 $("track").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "track" }); });

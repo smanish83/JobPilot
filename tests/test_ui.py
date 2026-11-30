@@ -169,4 +169,5 @@ def test_open_and_download(jp, fake_model, job_file, run, server, monkeypatch):
 
 def test_search_request_becomes_a_command(jp):
     assert ui.build_command({"command": "search"}) == ["search"]
+    assert ui.build_command({"command": "followups"}) == ["followups"]
     assert ui.build_command({"command": "search", "list_only": True}) == ["search", "--list-only"]

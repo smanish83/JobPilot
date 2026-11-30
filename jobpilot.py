@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.13.0"
+__version__ = "2.14.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -123,6 +123,12 @@ DEFAULT_SETTINGS = {
         "interview_questions": False,    # true = also an Interview Q&A document (or use --questions)
         "question_count": 25,
         "format": "pdf",                 # docx, pdf or both
+    },
+    "followups": {                       # used by  jobpilot followups
+        "after_days": 3,                 # interview stages: list a follow-up after this many days without news
+        "applied_after_days": 14,        # plain applications with a known recruiter: after this many days
+        "your_name": "",                 # signature ("" = the name on your resume)
+        "your_phone": "",                # added under your name ("" = none)
     },
     "job_search": {                      # used by  jobpilot search
         "titles": ["Senior SDET", "QA Automation Engineer", "Software Engineer in Test"],  # what to search for
@@ -3865,6 +3871,13 @@ def cmd_status(args):
         sys.exit(1)
 
 
+def cmd_followups(args):
+    """Follow-up emails for applications waiting on a recruiter, written to Job_Followup_Emails.xlsx."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import jobpilot_followups
+    jobpilot_followups.cmd_followups(args)
+
+
 def cmd_search(args):
     """Find new jobs on several sites, list them in Excel and create the applications."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -3955,6 +3968,11 @@ def main():
     p_status.add_argument("--since", help="Read emails since this date (YYYY-MM-DD)")
     p_status.add_argument("--recolor", action="store_true", help="Only re-apply the row colors (no Gmail needed)")
     p_status.set_defaults(func=cmd_status)
+
+    p_follow = sub.add_parser("followups", help="Write follow-up emails for applications waiting on a recruiter")
+    p_follow.add_argument("--no-status-update", action="store_true",
+                          help="Don't read your email replies into the tracker first")
+    p_follow.set_defaults(func=cmd_followups)
 
     p_ui = sub.add_parser("ui", help="Open the JobPilot window in your browser (runs on this computer only)")
     p_ui.add_argument("--port", type=int, default=8765, help="Port for the local page (default 8765)")

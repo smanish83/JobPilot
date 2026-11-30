@@ -31,6 +31,7 @@ Every application is also added to **`Job_Application_Tracker.xlsx`**, where you
 - **Citizenship and clearance check.** Postings that require U.S. citizenship, a green card or a security clearance can be skipped before anything is written (often before any model call), and any posting that mentions them is flagged in the terminal, the requirements document and the tracker.
 - **Configurable.** One configuration file decides whether you get a cover letter, Word or PDF (or both) for each document, the page limit, which jobs to skip (titles such as VP, on-site jobs, pay below your minimum, words like "security clearance"), whether you want study material and, optionally, your API key.
 - **Keeps the tracker current from your inbox.** `jobpilot status` reads your Gmail replies and fills in statuses, rejection dates and reasons, interview stages and response times. Every job search runs it first.
+- **Follow-up emails, written for you.** `jobpilot followups` lists every interview and application still waiting on a recruiter in `Job_Followup_Emails.xlsx`, with the recruiter's address, a subject and the email text ready to send. It never sends anything itself.
 - **Finds jobs for you.** `jobpilot search` searches LinkedIn, several remote-job boards, Adzuna and company career pages for postings from the last 7 days, merges the same job from different sites, leaves out everything already in your tracker, checks that each posting is still open and screens it for scam signs, lists the results in `Job_Search_Results.xlsx`, and creates applications for the good matches. `--schedule` runs it 2-3 times a day.
 - **A window, if you prefer clicking.** `jobpilot ui` (or double-click `jobpilot_ui.bat`) opens JobPilot in your browser: create applications from links or a pasted description, browse every application with its fit, ATS result, salary ask and flags, open the documents, review skipped jobs, make study material and edit your settings. It runs only on your computer.
 - **Several jobs at once.** Pass several links, or a file of links, and run them one after another or in parallel.
@@ -69,6 +70,7 @@ JobPilot/
 ├── jobpilot.py               the tool itself
 ├── jobpilot_search.py        the job search (jobpilot search)
 ├── job_status_updater.py     reads your Gmail replies into the tracker (jobpilot status)
+├── jobpilot_followups.py     follow-up emails for jobs waiting on a recruiter (jobpilot followups)
 ├── jobpilot_ui.py            the browser window (jobpilot ui)
 ├── jobpilot_ui.bat / .sh     double-click to open the window
 ├── requirements.txt          Python libraries it needs

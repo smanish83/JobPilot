@@ -584,13 +584,19 @@ LOG_HEADS = ["Received (Chicago time)", "Company / sender", "Subject", "Category
 def ensure_log_sheet(wb):
     from openpyxl.styles import Alignment, Font, PatternFill
     if "Email Log" in wb.sheetnames:
-        return wb["Email Log"]
+        ws = wb["Email Log"]
+        if ws.cell(1, 10).value != "Sender email":  # added later: used by  jobpilot followups
+            c = ws.cell(1, 10, "Sender email"); c.font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
+            c.fill = PatternFill("solid", fgColor="1F3A5F"); ws.column_dimensions["J"].width = 34
+        return ws
     ws = wb.create_sheet("Email Log")
     for i, (h, w) in enumerate(zip(LOG_HEADS, [20, 30, 52, 20, 14, 14, 70, 26, 12]), 1):
         c = ws.cell(1, i, h); c.font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
         c.fill = PatternFill("solid", fgColor="1F3A5F"); c.alignment = Alignment(wrap_text=True, vertical="center")
         ws.column_dimensions[c.column_letter].width = w
-    ws.freeze_panes = "A2"; ws.auto_filter.ref = "A1:I2000"
+    c = ws.cell(1, 10, "Sender email"); c.font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
+    c.fill = PatternFill("solid", fgColor="1F3A5F"); ws.column_dimensions["J"].width = 34
+    ws.freeze_panes = "A2"; ws.auto_filter.ref = "A1:J2000"
     return ws
 
 
@@ -607,6 +613,9 @@ def log_mail(ws, mail: Mail, match: Match):
     ws.cell(r, 1).number_format = "yyyy-mm-dd hh:mm"
     if mail.link:
         ws.cell(r, 9).hyperlink = mail.link
+    address = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", mail.sender or "")
+    if address:
+        ws.cell(r, 10, address.group(0)).font = Font(name="Arial", size=10)
 
 
 def logged_ids(ws) -> set[str]:

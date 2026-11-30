@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.14.0 (2026-11-30)
+
+- **Follow-up emails.** `jobpilot followups` writes `Job_Followup_Emails.xlsx` next to the tracker: one ready-to-send email (Company, Reference, Recruiter Email, Recruiter Name, Subject, Mail Content, Status, Last Contact, Days Waiting) for each interview stage with no news and each older application a real person wrote to you about. The recruiter's address comes from the tracker's Contact column or the person who emailed you; automated senders are never used.
+- Recruiter Email, Recruiter Name, Sent On and Notes that you type in are kept on every refresh; rows marked as sent move to the bottom.
+- New `followups` settings (`after_days`, `applied_after_days`, `your_name`, `your_phone`) and a **Write follow-up emails** button in the window. JobPilot never sends email.
+- The status updater's Email Log now records the sender's address.
+
 ## 2.13.0 (2026-11-30)
 
 - **Application status updater is part of JobPilot.** `job_status_updater.py` (also `jobpilot status`) reads your Gmail replies over read-only IMAP and updates the tracker: status, date applied, rejection date and reason, response times, row colors, a Response Times tab and an Email Log tab. Options: `--dry-run`, `--since`, `--recolor`.

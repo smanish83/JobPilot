@@ -54,6 +54,12 @@
     "question_count": 25,
     "format": "pdf"
   },
+  "followups": {
+    "after_days": 3,
+    "applied_after_days": 14,
+    "your_name": "",
+    "your_phone": ""
+  },
   "job_search": {
     "titles": [
       "Senior SDET",
