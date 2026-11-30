@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import jobpilot as jp
 
 SCRIPT = Path(jp.__file__).resolve()
-ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search"}
+ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status"}
 MAX_BODY = 2_000_000  # bytes; a pasted job description is far smaller
 
 
@@ -539,6 +539,7 @@ legend { font-weight: 700; padding: 0 6px; }
       <input type="text" id="search" placeholder="Search company, job, status or flag">
       <button class="secondary" id="refresh-apps">Refresh</button>
       <button class="secondary" id="track">Rebuild tracker</button>
+      <button class="secondary" id="status-update" title="Reads replies in your Gmail: confirmations, rejections, interview invites">Update statuses from email</button>
       <span class="count" id="apps-count"></span>
     </div>
     <div class="table-wrap"><table>
@@ -629,6 +630,7 @@ legend { font-weight: 700; padding: 0 6px; }
           <input type="text" data-path="job_search.local_area.states" data-type="list">
           <div class="checks">
             <label><input type="checkbox" data-path="job_search.include_remote"> Also remote jobs anywhere in the country</label>
+            <label><input type="checkbox" data-path="job_search.update_statuses_first"> Update statuses from email before each search</label>
             <label><input type="checkbox" data-path="job_search.verify_postings"> Check each posting and company</label>
             <label><input type="checkbox" data-path="job_search.auto_create"> Create applications for good matches</label>
           </div>
@@ -713,7 +715,7 @@ async function startRun(request) {
   } catch (err) { toast(err.message); }
 }
 function setBusy(busy) {
-  ["run", "check", "track", "search-run", "search-list"].forEach((id) => { $(id).disabled = busy; });
+  ["run", "check", "track", "search-run", "search-list", "status-update"].forEach((id) => { $(id).disabled = busy; });
   $("run-state").textContent = busy ? "Working..." : "";
 }
 async function poll(id, offset) {
@@ -745,6 +747,7 @@ $("run").addEventListener("click", () => {
     ignore_fit: $("opt-ignore-fit").checked, parallel: $("parallel").value } });
 });
 $("check").addEventListener("click", () => startRun({ command: "check" }));
+$("status-update").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "status" }); });
 $("search-run").addEventListener("click", () => startRun({ command: "search" }));
 $("search-list").addEventListener("click", () => startRun({ command: "search", list_only: true }));
 $("track").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "track" }); });

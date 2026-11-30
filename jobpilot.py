@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.12.0"
+__version__ = "2.13.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -147,6 +147,7 @@ DEFAULT_SETTINGS = {
         "exclude_companies": [],
         "countries_ok": ["United States", "USA", "US", "U.S.", "North America", "Americas", "Worldwide", "Anywhere",
                          "Global", "Remote"],     # for remote boards: where the job may be done from
+        "update_statuses_first": True,           # read your Gmail replies into the tracker before each search
         "verify_postings": True,                 # open each posting: still there? company looks genuine?
         "match_resume": True,                    # list a job only after it is matched against your resume
         "max_checks_per_run": 25,                # resume matches per search (one model call each)
@@ -3805,6 +3806,65 @@ def cmd_study(args):
             print(f"  {file}")
 
 
+def status_updater_path() -> Path:
+    return Path(__file__).resolve().parent / "job_status_updater.py"
+
+
+def gmail_ready() -> bool:
+    return bool(os.environ.get("JOBSTATUS_GMAIL_ADDRESS") and os.environ.get("JOBSTATUS_GMAIL_APP_PASSWORD"))
+
+
+def run_status_update(extra: list[str] | None = None, quiet_when_not_set_up: bool = False) -> bool:
+    """Update the tracker from your Gmail replies (job_status_updater.py). True when it ran and saved."""
+    import subprocess
+    script = status_updater_path()
+    tracker = OUTPUT_DIR.resolve().parent / TRACKER_NAME
+    extra = list(extra or [])
+    needs_gmail = "--recolor" not in extra and not any(a.startswith("--install-schedule") for a in extra)
+    if not script.exists():
+        print("Status update skipped: job_status_updater.py is not next to jobpilot.py.")
+        return False
+    if not tracker.exists() and "--tracker" not in extra:
+        if not quiet_when_not_set_up:
+            print("Status update skipped: there is no tracker yet (it is created with your first application).")
+        return False
+    if needs_gmail and not gmail_ready():
+        print("Status update skipped: Gmail is not set up. To have replies (confirmations, rejections, interview\n"
+              "  invites) read into the tracker, set JOBSTATUS_GMAIL_ADDRESS and JOBSTATUS_GMAIL_APP_PASSWORD\n"
+              "  (see HOW_TO_USE.md, \"Updating statuses from your email\").")
+        return False
+    command = [sys.executable, str(script)] + ([] if "--tracker" in extra else ["--tracker", str(tracker)]) + extra
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=600, env=env)
+    except (OSError, subprocess.SubprocessError) as err:
+        print(f"Status update did not finish ({err}).")
+        return False
+    output = (done.stdout or "").strip()
+    if output:
+        print("  " + output.replace("\n", "\n  "))
+    if done.returncode != 0:
+        problem = (done.stderr or "").strip().splitlines()[-1:] or ["unknown problem"]
+        print(f"Status update did not finish: {problem[0]}")
+        return False
+    return True
+
+
+def cmd_status(args):
+    """Update the tracker from your Gmail replies: statuses, rejection dates and reasons, response times."""
+    extra = []
+    if args.dry_run:
+        extra.append("--dry-run")
+    if args.since:
+        extra += ["--since", args.since]
+    if args.recolor:
+        extra.append("--recolor")
+    print("Updating the tracker from your email replies...")
+    if not run_status_update(extra):
+        sys.exit(1)
+
+
 def cmd_search(args):
     """Find new jobs on several sites, list them in Excel and create the applications."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -3883,10 +3943,18 @@ def main():
     p_search = sub.add_parser("search", help="Find new jobs on several sites, list them in Excel, create applications")
     p_search.add_argument("--list-only", action="store_true", help="Only make the list; create no applications")
     p_search.add_argument("--limit", type=int, help="Create at most this many applications in this run")
+    p_search.add_argument("--no-status-update", action="store_true",
+                          help="Don't read your email replies into the tracker before this search")
     p_search.add_argument("--schedule", action="store_true",
                           help="Search automatically every day at job_search.schedule_times")
     p_search.add_argument("--unschedule", action="store_true", help="Stop the automatic searches")
     p_search.set_defaults(func=cmd_search)
+
+    p_status = sub.add_parser("status", help="Update the tracker from your Gmail replies (rejections, interviews...)")
+    p_status.add_argument("--dry-run", action="store_true", help="Show what would change; write nothing")
+    p_status.add_argument("--since", help="Read emails since this date (YYYY-MM-DD)")
+    p_status.add_argument("--recolor", action="store_true", help="Only re-apply the row colors (no Gmail needed)")
+    p_status.set_defaults(func=cmd_status)
 
     p_ui = sub.add_parser("ui", help="Open the JobPilot window in your browser (runs on this computer only)")
     p_ui.add_argument("--port", type=int, default=8765, help="Port for the local page (default 8765)")

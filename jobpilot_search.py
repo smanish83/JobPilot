@@ -666,8 +666,13 @@ def write_workbook(state: dict) -> Path | None:
 # ---------------------------------------------------------------------------
 # One search run
 # ---------------------------------------------------------------------------
-def run_search(list_only: bool = False, limit: int | None = None) -> dict:
+def run_search(list_only: bool = False, limit: int | None = None, update_statuses: bool = True) -> dict:
     cfg = settings()
+    if update_statuses and cfg["update_statuses_first"]:
+        # First bring the tracker up to date from your email, so the search works from current information.
+        print("Updating the tracker from your email replies...")
+        jp.run_status_update(quiet_when_not_set_up=True)
+        print()
     today = date.today()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     area = local_area(cfg)
@@ -901,4 +906,5 @@ def cmd_search(args):
     elif getattr(args, "schedule", False):
         schedule()
     else:
-        run_search(list_only=getattr(args, "list_only", False), limit=getattr(args, "limit", None))
+        run_search(list_only=getattr(args, "list_only", False), limit=getattr(args, "limit", None),
+                   update_statuses=not getattr(args, "no_status_update", False))

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.13.0 (2026-11-30)
+
+- **Application status updater is part of JobPilot.** `job_status_updater.py` (also `jobpilot status`) reads your Gmail replies over read-only IMAP and updates the tracker: status, date applied, rejection date and reason, response times, row colors, a Response Times tab and an Email Log tab. Options: `--dry-run`, `--since`, `--recolor`.
+- **Every job search updates statuses first** (`job_search.update_statuses_first`, on by default; `jobpilot search --no-status-update` skips it once). A missing Gmail setup or a tracker open in Excel never stops the search.
+- The window has an **Update statuses from email** button.
+
 ## 2.12.0 (2026-11-30)
 
 - **Your own file names.** `documents.resume_file_name` and `cover_letter_file_name` set the names of the two files you send, with `{name}`, `{first}`, `{last}`, `{company}`, `{title}` and `{date}`; for example `{name}_Resume` gives `Jane_Doe_Resume.docx`. `name_in_file_names` sets what `{name}` stands for. PDF copies, the tracker link and the window follow the new names, and `render` renames an older application's files.

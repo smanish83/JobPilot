@@ -41,6 +41,7 @@ Everything the window does is a normal JobPilot command, so the documents, track
 
 | Command | What it does |
 |---|---|
+| `jobpilot status` | Updates the tracker from your Gmail replies: rejections, interviews, confirmations (see section 13) |
 | `jobpilot search` | Finds new jobs on several sites, lists them in Excel and creates applications (see section 16) |
 | `jobpilot ui` | Opens the JobPilot window in your browser (see section 2) |
 | `jobpilot init` | Guided setup: connection to Claude (Claude Code sign-in or API key), resume, work-authorization line |
@@ -363,6 +364,33 @@ It also gives a **range to quote**, starting at the suggested ask. If a posting 
 - The **Summary** tab counts applications by status and shows your interview rate and average keyword coverage.
 - **Close the tracker before running JobPilot.** If it was open, the documents are still created; run `jobpilot track` afterwards to catch up.
 
+### Updating statuses from your email
+
+`jobpilot status` reads the replies in your Gmail and brings the tracker up to date, so you don't have to type statuses in by hand:
+
+- **Status, Date Applied and Notes** are filled in from confirmations, rejections, interview and screening invitations, and assessments.
+- **Extra teal columns** record the confirmation date, first response date and type, rejection date and the reason as stated in the email, days to first response, a link to the email, and how sure the match is.
+- **Row colors** follow the status (red = rejected, greens = interview stages, gold = offer, light orange = applied 14+ days with no reply).
+- A **Response Times** tab shows how long each company took, and an **Email Log** tab lists every email read and which row it was matched to.
+
+It only reads mail (it cannot send or delete), never deletes anything from the tracker, and skips emails it has already processed, so you can run it as often as you like.
+
+**One-time setup:** in your Google Account turn on 2-Step Verification and create an *App password* (Mail), enable IMAP in Gmail's settings, then set two environment variables and open a new terminal:
+
+```
+setx JOBSTATUS_GMAIL_ADDRESS "you@gmail.com"
+setx JOBSTATUS_GMAIL_APP_PASSWORD "xxxx xxxx xxxx xxxx"
+```
+
+| Command | What it does |
+|---|---|
+| `jobpilot status` | Read new replies and update the tracker |
+| `jobpilot status --dry-run` | Show what would change; write nothing |
+| `jobpilot status --since 2026-10-01` | Read emails from that date on |
+| `jobpilot status --recolor` | Only re-apply the row colors |
+
+**Before every job search.** `jobpilot search` runs this update first (setting `job_search.update_statuses_first`), so the search always works from your current application history. If Gmail isn't set up, or the tracker is open in Excel, the search says so and carries on. `jobpilot search --no-status-update` skips it once. In the window, use **Update statuses from email** on the Applications tab.
+
 ## 14. Editing and rebuilding
 
 Want to change a bullet, the summary or a cover-letter paragraph? Edit `content.json` in the job's folder (any text editor; keep the quotes and commas), then run:
@@ -391,6 +419,7 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 
 **What one search does**
 
+0. **Updates the tracker from your email** (`jobpilot status`, see section 13), so everything below uses your current application history.
 1. **Searches several sites** for your job titles and keeps postings up to `max_age_days` old (7 by default).
 2. **Merges duplicates.** The same job on LinkedIn and on another site becomes one entry, matched by link or by company, title and place.
 3. **Leaves out what you've handled:** jobs in your tracker or `applications` folder, jobs skipped before as not a fit, and jobs an earlier search already listed.
@@ -428,6 +457,7 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `sources` | all of the above | Which sites to search |
 | `title_must_include_any`, `title_exclude` | QA / SDET / Test words; Manager, Director, Intern... | A posting's title must contain one of the first list and none of the second |
 | `exclude_companies` | `[]` | Companies you never want listed |
+| `update_statuses_first` | `true` | Read your email replies into the tracker before each search |
 | `verify_postings` | `true` | Open each posting to check it and the company |
 | `match_resume` | `true` | Match every posting against your resume before it is listed (one model call per posting) |
 | `max_checks_per_run` | `25` | Resume matches per search; more new postings wait for the next search |
