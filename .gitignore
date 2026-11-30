@@ -11,6 +11,8 @@ venv/
 # Your personal files: never commit these
 applications/
 Job_Application_Tracker*.xlsx
+Job_Search_Results.xlsx
+jobpilot_search_task.bat
 *.docx
 !examples/*.docx
 .resume_agent/

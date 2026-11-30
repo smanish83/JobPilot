@@ -165,3 +165,8 @@ def test_open_and_download(jp, fake_model, job_file, run, server, monkeypatch):
     assert status == 200 and data[:2] == b"PK"                     # a real .docx
     assert call(server, f"/files/{app['folder']}/{resume}", key=None)[0] == 404        # needs the key
     assert call(server, f"/files/..%2F..%2Fhome/base_resume.txt?key={KEY}", key=None)[0] == 404
+
+
+def test_search_request_becomes_a_command(jp):
+    assert ui.build_command({"command": "search"}) == ["search"]
+    assert ui.build_command({"command": "search", "list_only": True}) == ["search", "--list-only"]

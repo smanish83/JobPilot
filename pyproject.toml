@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jobpilot"
-version = "2.8.0"
+version = "2.9.0"
 description = "Tailor your resume, write a cover letter and track job applications with Claude (Word output, ATS checks)"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -28,4 +28,4 @@ testpaths = ["tests"]
 addopts = "-q"
 
 [tool.setuptools]
-py-modules = ["jobpilot", "jobpilot_ui"]
+py-modules = ["jobpilot", "jobpilot_ui", "jobpilot_search"]

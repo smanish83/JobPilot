@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.9.0 (2026-11-29)
+
+- **Job search.** `jobpilot search` finds postings up to 7 days old on LinkedIn, Remotive, Remote OK, Jobicy, Himalayas, The Muse, Adzuna (free key) and the Greenhouse / Lever / Ashby career pages you name. The same job on several sites is merged into one entry; jobs already in the tracker, skipped before or listed by an earlier search are left out.
+- **Posting and company checks.** Each new posting is opened to confirm it still exists and takes applications, and screened for common scam signs. Closed or suspicious postings are listed but never created.
+- **`Job_Search_Results.xlsx`** lists every job with its links, checks and what was done.
+- **Applications for good matches** go through the normal duplicate, conditions and fit checks, up to `max_applications_per_run` per search.
+- **Schedule.** `jobpilot search --schedule` runs the search daily at `job_search.schedule_times` (Windows Task Scheduler; crontab lines on Mac/Linux); `--unschedule` stops it.
+- The window has **Find jobs for me** buttons and job-search settings.
+- 35 new tests, with stand-in job sites.
+
 ## 2.8.0 (2026-11-29)
 
 - **The JobPilot window.** `jobpilot ui` (or double-click `jobpilot_ui.bat` / run `./jobpilot_ui.sh`) opens JobPilot in your browser, with four tabs:

@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.8.0"
+__version__ = "2.9.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -119,6 +119,28 @@ DEFAULT_SETTINGS = {
         "interview_questions": False,    # true = also an Interview Q&A document (or use --questions)
         "question_count": 25,
         "format": "pdf",                 # docx, pdf or both
+    },
+    "job_search": {                      # used by  jobpilot search
+        "titles": ["Senior SDET", "QA Automation Engineer", "Software Engineer in Test"],  # what to search for
+        "locations": ["United States"],          # for sites that search by place (LinkedIn, Adzuna)
+        "remote_only": False,
+        "max_age_days": 7,                       # ignore postings older than this
+        "sources": ["linkedin", "remotive", "remoteok", "jobicy", "himalayas", "themuse", "adzuna",
+                    "greenhouse", "lever", "ashby"],
+        "adzuna_app_id": "",                     # free at developer.adzuna.com: covers many job boards at once
+        "adzuna_app_key": "",
+        "company_boards": {"greenhouse": [], "lever": [], "ashby": []},  # careers pages of companies you like
+        "title_must_include_any": ["SDET", "QA", "Quality", "Test", "Tester", "Testing", "Automation"],
+        "title_exclude": ["Manager", "Director", "VP", "Intern", "Internship", "Junior", "Hardware", "Mechanical",
+                          "Electrical", "Manufacturing", "Technician"],
+        "exclude_companies": [],
+        "countries_ok": ["United States", "USA", "US", "U.S.", "North America", "Americas", "Worldwide", "Anywhere",
+                         "Global", "Remote"],     # for remote boards: where the job may be done from
+        "verify_postings": True,                 # open each posting: still there? company looks genuine?
+        "auto_create": True,                     # create the applications for good matches
+        "max_applications_per_run": 5,
+        "max_results_per_source": 60,
+        "schedule_times": ["08:00", "13:00", "18:00"],  # used by  jobpilot search --schedule
     },
 }
 # Settings files from version 2.3 and earlier were flat; these keys moved into sections.
@@ -2680,6 +2702,12 @@ def cmd_settings(args):
         indent = "    " if "." in path else "  "
         width = 36 - len(indent)
         print(f"{indent}{name:{width}} = {_show(value)}\n{indent}{'':{width}}   {label}")
+    js = cfg("job_search", {}) or {}
+    print("  [job_search]  (jobpilot search)")
+    for name in ("titles", "locations", "max_age_days", "sources", "auto_create", "max_applications_per_run",
+                 "schedule_times"):
+        print(f"    {name:32} = {_show(js.get(name))}")
+    print("    (more options in the file: title filters, company_boards, adzuna keys, verify_postings)")
     for problem in settings_problems():
         print(f"\n  !! {problem}")
     if any(k in os.environ for k in ("JOBPILOT_WORK_AUTH", "JOBPILOT_MODEL", "JOBAPPLY_WORK_AUTH", "JOBAPPLY_MODEL")):
@@ -3709,6 +3737,13 @@ def cmd_study(args):
             print(f"  {file}")
 
 
+def cmd_search(args):
+    """Find new jobs on several sites, list them in Excel and create the applications."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import jobpilot_search
+    jobpilot_search.cmd_search(args)
+
+
 def cmd_ui(args):
     """The browser window: everything JobPilot does, without typing commands."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -3776,6 +3811,14 @@ def main():
 
     p_check = sub.add_parser("check", help="Check that everything is installed and set up")
     p_check.set_defaults(func=cmd_check)
+
+    p_search = sub.add_parser("search", help="Find new jobs on several sites, list them in Excel, create applications")
+    p_search.add_argument("--list-only", action="store_true", help="Only make the list; create no applications")
+    p_search.add_argument("--limit", type=int, help="Create at most this many applications in this run")
+    p_search.add_argument("--schedule", action="store_true",
+                          help="Search automatically every day at job_search.schedule_times")
+    p_search.add_argument("--unschedule", action="store_true", help="Stop the automatic searches")
+    p_search.set_defaults(func=cmd_search)
 
     p_ui = sub.add_parser("ui", help="Open the JobPilot window in your browser (runs on this computer only)")
     p_ui.add_argument("--port", type=int, default=8765, help="Port for the local page (default 8765)")

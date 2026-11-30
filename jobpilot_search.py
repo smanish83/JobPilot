@@ -1,0 +1,764 @@
+"""JobPilot job search: find new jobs on several sites, list them in Excel, and create the applications.
+
+    jobpilot search                 search now (uses the job_search section of your configuration)
+    jobpilot search --list-only     only make the list; create no applications
+    jobpilot search --schedule      run it automatically every day at job_search.schedule_times
+    jobpilot search --unschedule    stop the automatic runs
+
+What one run does:
+  1. Searches every site in job_search.sources for your job titles, keeping postings up to max_age_days old.
+  2. Merges the same job found on several sites into one entry (same link, or same company + title + place).
+  3. Drops jobs you already prepared or applied for (tracker and applications folder), jobs skipped before as not
+     a fit, and jobs listed by an earlier search.
+  4. Opens each posting: is it still there and still taking applications? Does the company look genuine?
+  5. Writes everything to Job_Search_Results.xlsx (next to your tracker), with the link to every posting.
+  6. For open, genuine-looking postings whose title fits, runs the normal JobPilot steps (duplicate check, your
+     conditions, fit score, then resume / cover letter / requirements), up to max_applications_per_run.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote_plus, urlparse
+
+import jobpilot as jp
+
+RESULTS_NAME = "Job_Search_Results.xlsx"
+TASK_NAME = "JobPilot Search"
+
+DEFAULTS = jp.DEFAULT_SETTINGS["job_search"]
+
+
+def settings() -> dict:
+    return jp._merge(DEFAULTS, jp.cfg("job_search", {}) or {})
+
+
+def search_dir() -> Path:
+    path = jp.OUTPUT_DIR / "_search"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+def http_get(url: str, as_json: bool = True, timeout: int = 30):
+    """One GET request. Tests replace this function, so no test touches the internet."""
+    import requests
+    response = requests.get(url, headers=jp.HEADERS, timeout=timeout)
+    response.raise_for_status()
+    return response.json() if as_json else response.text
+
+
+def parse_date(value) -> date | None:
+    """A posting date from the many shapes job sites use (ISO text, epoch seconds or milliseconds)."""
+    if value in (None, ""):
+        return None
+    try:
+        if isinstance(value, (int, float)) or str(value).strip().isdigit():
+            number = float(value)
+            return datetime.fromtimestamp(number / 1000 if number > 1e11 else number, tz=timezone.utc).date()
+        text = str(value).strip().replace("Z", "+00:00")
+        try:
+            return datetime.fromisoformat(text).date()
+        except ValueError:
+            return datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def text_of(html) -> str:
+    return jp.html_to_text(str(html)) if html else ""
+
+
+def job(source, title, company, url, posted, location="", description="", pay="") -> dict:
+    return {"source": source, "title": str(title or "").strip(), "company": str(company or "").strip(),
+            "url": str(url or "").strip(), "posted": posted, "location": str(location or "").strip(),
+            "description": str(description or "").strip(), "pay": str(pay or "").strip()}
+
+
+# ---------------------------------------------------------------------------
+# The sites. Each returns a list of job() entries; a failure in one never stops the others.
+# ---------------------------------------------------------------------------
+def from_linkedin(cfg: dict) -> list[dict]:
+    from bs4 import BeautifulSoup
+    found = []
+    seconds = int(cfg["max_age_days"]) * 86400
+    for title in cfg["titles"]:
+        for place in cfg["locations"] or ["United States"]:
+            for start in (0, 25):
+                url = ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+                       f"?keywords={quote_plus(title)}&location={quote_plus(place)}&f_TPR=r{seconds}&start={start}"
+                       + ("&f_WT=2" if cfg["remote_only"] else ""))
+                cards = BeautifulSoup(http_get(url, as_json=False), "html.parser").select("li")
+                for card in cards:
+                    link = card.select_one("a.base-card__full-link, a[href*='/jobs/view/']")
+                    name = card.select_one(".base-search-card__title")
+                    if not link or not name:
+                        continue
+                    company = card.select_one(".base-search-card__subtitle")
+                    where = card.select_one(".job-search-card__location")
+                    when = card.select_one("time")
+                    found.append(job("LinkedIn", name.get_text(" ", strip=True),
+                                     company.get_text(" ", strip=True) if company else "",
+                                     link.get("href", "").split("?")[0],
+                                     parse_date(when.get("datetime") if when else None) or date.today(),
+                                     where.get_text(" ", strip=True) if where else ""))
+                if len(cards) < 25:
+                    break
+                time.sleep(1)  # be polite to the site
+    return found
+
+
+def from_remotive(cfg: dict) -> list[dict]:
+    found = []
+    for title in cfg["titles"]:
+        data = http_get(f"https://remotive.com/api/remote-jobs?search={quote_plus(title)}")
+        for j in data.get("jobs", []):
+            found.append(job("Remotive", j.get("title"), j.get("company_name"), j.get("url"),
+                             parse_date(j.get("publication_date")), j.get("candidate_required_location") or "Remote",
+                             text_of(j.get("description")), j.get("salary")))
+    return found
+
+
+def from_remoteok(cfg: dict) -> list[dict]:
+    found = []
+    for j in http_get("https://remoteok.com/api"):
+        if isinstance(j, dict) and j.get("position"):
+            found.append(job("Remote OK", j.get("position"), j.get("company"), j.get("url") or j.get("apply_url"),
+                             parse_date(j.get("date") or j.get("epoch")), j.get("location") or "Remote",
+                             text_of(j.get("description"))))
+    return found
+
+
+def from_jobicy(cfg: dict) -> list[dict]:
+    found = []
+    for tag in ("qa", "sdet", "test automation"):
+        data = http_get(f"https://jobicy.com/api/v2/remote-jobs?count=50&tag={quote_plus(tag)}")
+        for j in data.get("jobs", []):
+            found.append(job("Jobicy", j.get("jobTitle"), j.get("companyName"), j.get("url"),
+                             parse_date(j.get("pubDate")), j.get("jobGeo") or "Remote",
+                             text_of(j.get("jobDescription") or j.get("jobExcerpt"))))
+    return found
+
+
+def from_himalayas(cfg: dict) -> list[dict]:
+    found = []
+    data = http_get("https://himalayas.app/jobs/api?limit=100")
+    for j in data.get("jobs", []):
+        places = j.get("locationRestrictions") or []
+        found.append(job("Himalayas", j.get("title"), j.get("companyName"),
+                         j.get("applicationLink") or j.get("guid"), parse_date(j.get("pubDate")),
+                         ", ".join(map(str, places)) if isinstance(places, list) else str(places) or "Remote",
+                         text_of(j.get("description") or j.get("excerpt"))))
+    return found
+
+
+def from_themuse(cfg: dict) -> list[dict]:
+    found = []
+    for page in (1, 2, 3):
+        data = http_get(f"https://www.themuse.com/api/public/jobs?page={page}&category=Software%20Engineering")
+        for j in data.get("results", []):
+            found.append(job("The Muse", j.get("name"), (j.get("company") or {}).get("name"),
+                             (j.get("refs") or {}).get("landing_page"), parse_date(j.get("publication_date")),
+                             ", ".join(l.get("name", "") for l in j.get("locations") or []),
+                             text_of(j.get("contents"))))
+    return found
+
+
+def from_adzuna(cfg: dict) -> list[dict]:
+    if not (cfg["adzuna_app_id"] and cfg["adzuna_app_key"]):
+        raise LookupError("not set up: add your free adzuna_app_id and adzuna_app_key (developer.adzuna.com)")
+    found = []
+    for title in cfg["titles"]:
+        for place in cfg["locations"] or [""]:
+            where = "" if place.lower() in ("united states", "usa", "us", "remote") else f"&where={quote_plus(place)}"
+            data = http_get("https://api.adzuna.com/v1/api/jobs/us/search/1"
+                            f"?app_id={cfg['adzuna_app_id']}&app_key={cfg['adzuna_app_key']}&results_per_page=50"
+                            f"&what={quote_plus(title)}{where}&max_days_old={int(cfg['max_age_days'])}"
+                            "&sort_by=date&content-type=application/json")
+            for j in data.get("results", []):
+                pay = (f"${j['salary_min']:,.0f} - ${j['salary_max']:,.0f}"
+                       if j.get("salary_min") and j.get("salary_max") and not j.get("salary_is_predicted") == "1" else "")
+                found.append(job("Adzuna", j.get("title"), (j.get("company") or {}).get("display_name"),
+                                 j.get("redirect_url"), parse_date(j.get("created")),
+                                 (j.get("location") or {}).get("display_name"), text_of(j.get("description")), pay))
+    return found
+
+
+def from_greenhouse(cfg: dict) -> list[dict]:
+    found = []
+    for board in cfg["company_boards"].get("greenhouse", []):
+        data = http_get(f"https://boards-api.greenhouse.io/v1/boards/{quote_plus(board)}/jobs?content=true")
+        for j in data.get("jobs", []):
+            found.append(job("Greenhouse", j.get("title"), j.get("company_name") or board.title(),
+                             j.get("absolute_url"), parse_date(j.get("first_published") or j.get("updated_at")),
+                             (j.get("location") or {}).get("name"),
+                             text_of(__import__("html").unescape(j.get("content") or ""))))
+    return found
+
+
+def from_lever(cfg: dict) -> list[dict]:
+    found = []
+    for board in cfg["company_boards"].get("lever", []):
+        for j in http_get(f"https://api.lever.co/v0/postings/{quote_plus(board)}?mode=json"):
+            found.append(job("Lever", j.get("text"), board.title(), j.get("hostedUrl"), parse_date(j.get("createdAt")),
+                             (j.get("categories") or {}).get("location"), j.get("descriptionPlain")))
+    return found
+
+
+def from_ashby(cfg: dict) -> list[dict]:
+    found = []
+    for board in cfg["company_boards"].get("ashby", []):
+        data = http_get(f"https://api.ashbyhq.com/posting-api/job-board/{quote_plus(board)}")
+        for j in data.get("jobs", []):
+            found.append(job("Ashby", j.get("title"), board.title(), j.get("jobUrl"), parse_date(j.get("publishedAt")),
+                             j.get("location"), j.get("descriptionPlain")))
+    return found
+
+
+SOURCES = {"linkedin": from_linkedin, "remotive": from_remotive, "remoteok": from_remoteok, "jobicy": from_jobicy,
+           "himalayas": from_himalayas, "themuse": from_themuse, "adzuna": from_adzuna,
+           "greenhouse": from_greenhouse, "lever": from_lever, "ashby": from_ashby}
+REMOTE_BOARDS = {"Remotive", "Remote OK", "Jobicy", "Himalayas"}
+COMPANY_SITES = {"Greenhouse", "Lever", "Ashby"}
+
+
+def collect(cfg: dict) -> tuple[list[dict], dict]:
+    """Every posting from every site, plus a per-site report: a count, or why the site gave nothing."""
+    jobs, report = [], {}
+    for name in cfg["sources"]:
+        fetch = SOURCES.get(str(name).lower())
+        if not fetch:
+            report[name] = "unknown site name"
+            continue
+        if str(name).lower() in ("greenhouse", "lever", "ashby") and not cfg["company_boards"].get(str(name).lower()):
+            report[name] = "no companies listed (job_search.company_boards)"
+            continue
+        try:
+            got = fetch(cfg)[: int(cfg["max_results_per_source"]) * max(1, len(cfg["titles"]))]
+            jobs += got
+            report[name] = len(got)
+        except LookupError as err:
+            report[name] = str(err)
+        except Exception as err:  # a site that is down, blocked or changed must not stop the search
+            report[name] = f"failed ({type(err).__name__}: {str(err)[:80]})"
+    return jobs, report
+
+
+# ---------------------------------------------------------------------------
+# Filtering and merging
+# ---------------------------------------------------------------------------
+def title_fits(title: str, cfg: dict) -> bool:
+    if any(jp.keyword_in(str(w), title) for w in cfg["title_exclude"]):
+        return False
+    return any(jp.keyword_in(str(w), title) for w in cfg["title_must_include_any"])
+
+
+def place_ok(j: dict, cfg: dict) -> bool:
+    where = j["location"]
+    if j["source"] in REMOTE_BOARDS:
+        return not where or any(jp.keyword_in(str(c), where) or str(c).lower() == where.lower() for c in cfg["countries_ok"])
+    if cfg["remote_only"]:
+        return "remote" in where.lower() or j["source"] == "LinkedIn"  # LinkedIn was asked for remote jobs only
+    return True
+
+
+def keep(j: dict, cfg: dict, today: date) -> str | None:
+    """None to keep the posting, else the reason it is left out."""
+    if not j["url"].lower().startswith("http") or not j["title"]:
+        return "no link or title"
+    if j["posted"] is None:
+        return "no posting date"
+    if (today - j["posted"]).days > int(cfg["max_age_days"]):
+        return "too old"
+    if not title_fits(j["title"], cfg):
+        return "title does not fit"
+    if not place_ok(j, cfg):
+        return "outside your area"
+    if any(str(c).strip().lower() in j["company"].lower() for c in cfg["exclude_companies"] if str(c).strip()):
+        return "excluded company"
+    return None
+
+
+def name_key(j: dict) -> str:
+    return jp._same_job_name(j.get("company"), j.get("title"))
+
+
+def _is_remote(j: dict) -> bool:
+    return "remote" in j["location"].lower() or bool({j.get("source"), *j.get("sources", [])} & REMOTE_BOARDS)
+
+
+def same_place(a: dict, b: dict) -> bool:
+    """Same location, or both remote ("Remote (US)" on one site is "USA" on a remote-jobs board)."""
+    return jp._same_location(a["location"], b["location"]) or (_is_remote(a) and _is_remote(b))
+
+
+def merge(jobs: list[dict]) -> list[dict]:
+    """The same job from several sites becomes one entry (the first site's link, the others under also_on)."""
+    merged: list[dict] = []
+    by_link, by_name = {}, {}
+    for j in jobs:
+        link = jp.job_key(j["url"]) or j["url"]
+        same = by_link.get(link)
+        if same is None and j["company"]:
+            for candidate in by_name.get(name_key(j), []):
+                if same_place(candidate, j):
+                    same = candidate
+                    break
+        if same is not None:
+            if link != (jp.job_key(same["url"]) or same["url"]) and j["url"] not in same["also_on"]:
+                same["also_on"].append(j["url"])
+                if j["source"] not in same["sources"]:
+                    same["sources"].append(j["source"])
+            if len(j["description"]) > len(same["description"]):
+                same["description"] = j["description"]
+            same["pay"] = same["pay"] or j["pay"]
+            same["posted"] = min(same["posted"], j["posted"])
+            by_link[link] = same
+            continue
+        entry = {**j, "sources": [j["source"]], "also_on": []}
+        merged.append(entry)
+        by_link[link] = entry
+        by_name.setdefault(name_key(j), []).append(entry)
+    return merged
+
+
+def already_handled() -> tuple[dict, dict, dict]:
+    """(applications by link, applications by company+title, jobs skipped earlier by link)."""
+    linked, unlinked = jp.previous_applications(include_unlinked=True)
+    by_name = {}
+    for prev in list(linked.values()) + unlinked:
+        by_name.setdefault(jp._same_job_name(prev.get("company"), prev.get("title")), []).append(prev)
+    return linked, by_name, jp.previous_skips()
+
+
+def applied_before(j: dict, linked: dict, by_name: dict) -> dict | None:
+    for url in [j["url"], *j["also_on"]]:
+        key = jp.job_key(url)
+        if key and key in linked:
+            return linked[key]
+    for prev in by_name.get(name_key(j), []):
+        if jp._same_location(prev.get("location"), j["location"]):
+            return prev
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Checking a posting: still open? genuine-looking company?
+# ---------------------------------------------------------------------------
+CLOSED_MARKERS = ("no longer accepting applications", "no longer available", "job has expired", "this job is closed",
+                  "position has been filled", "this position is no longer", "posting has expired",
+                  "job is no longer", "this job has been closed", "job not found", "page not found",
+                  "the job you are looking for")
+SCAM_SIGNS = [
+    (r"\b(telegram|whatsapp|signal app|google hangouts?)\b", "asks you to make contact on a chat app"),
+    (r"\b(wire transfer|western union|moneygram|gift cards?|bitcoin|crypto(?:currency)? (?:payment|wallet))\b",
+     "mentions money transfers, gift cards or crypto"),
+    (r"\b(registration|processing|application|training|onboarding|equipment)\s+fees?\b", "mentions a fee you pay"),
+    (r"\b(pay|purchase|buy)\s+(?:for\s+)?(?:your\s+own\s+)?(?:the\s+)?(?:training|equipment|starter kit|software licen[cs]e)\b",
+     "asks you to pay for training or equipment"),
+    (r"\b(send|provide|share)\s+(?:us\s+)?(?:your\s+)?(?:ssn|social security number|bank account|credit card)\b",
+     "asks for your SSN or bank details up front"),
+    (r"\bapply\b[^.]{0,60}\b[\w.+-]+@(gmail|yahoo|outlook|hotmail|aol|proton(?:mail)?)\.", "applications go to a personal email address"),
+    (r"\b(no experience (?:needed|required)|earn \$?\d[\d,]* (?:per|a) (?:day|week) from home|quick money)\b",
+     "too-good-to-be-true wording"),
+]
+VAGUE_COMPANIES = ("confidential", "undisclosed", "stealth", "hiring now", "recruiter", "n/a", "unknown")
+
+
+def company_check(j: dict, text: str) -> tuple[str, str]:
+    """('OK' | 'Check' | 'Suspicious', why). A screen for common scam signs, not proof that a company is real."""
+    body = f"{j['title']} {text}"
+    signs = [why for pattern, why in SCAM_SIGNS if re.search(pattern, body, re.I)]
+    company = j["company"].strip().lower()
+    if len(signs) >= 2 or (signs and not company):
+        return "Suspicious", "; ".join(signs)
+    if signs:
+        return "Check", signs[0]
+    if not company or any(v in company for v in VAGUE_COMPANIES):
+        return "Check", "company name is missing or hidden"
+    if set(j["sources"]) & COMPANY_SITES:
+        return "OK", "posted on the company's own careers system"
+    host = urlparse(j["url"]).netloc.lower()
+    if re.search(r"(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|icims\.com|smartrecruiters\.com|workable\.com)$", host):
+        return "OK", "link goes to the company's careers system"
+    if len(j["sources"]) > 1:
+        return "OK", "listed on " + " and ".join(j["sources"])
+    return "OK", "no warning signs found"
+
+
+def fetch_posting(url: str) -> tuple[str, str]:
+    """('open' | 'closed' | 'unknown', page text). Never asks you to paste anything."""
+    import requests
+    try:
+        text = jp.fetch_linkedin(url, requests) if "linkedin.com" in url else None
+        if text is None:
+            response = requests.get(url, headers=jp.HEADERS, timeout=30, allow_redirects=True)
+            if response.status_code in (404, 410):
+                return "closed", ""
+            if not response.ok:
+                return "unknown", ""
+            text = jp.html_to_text(response.text)
+    except Exception:
+        return "unknown", ""
+    low = text.lower()
+    if any(marker in low[:6000] for marker in CLOSED_MARKERS):
+        return "closed", text
+    if len(text) < 400 or any(m in low[:3000] for m in jp.BLOCKED_MARKERS):
+        return "unknown", ""
+    return "open", text[:20000]
+
+
+def verify(j: dict) -> None:
+    """Fills j['posting'] (Open / Closed / Could not check), j['company_check'] and j['text'] (the posting)."""
+    state, text = fetch_posting(j["url"])
+    if state != "open":
+        for other in j["also_on"]:
+            other_state, other_text = fetch_posting(other)
+            if other_state == "open":
+                state, text, j["url"], j["also_on"] = "open", other_text, other, [j["url"]] + [u for u in j["also_on"] if u != other]
+                break
+    if state == "unknown" and len(j["description"]) >= 400:
+        text = j["description"]  # the site's own feed gave the full text within the last few minutes
+        j["posting"] = "Open (from the site's feed; page could not be opened)"
+    else:
+        j["posting"] = {"open": "Open", "closed": "Closed", "unknown": "Could not check"}[state]
+    j["text"] = text if len(text) >= len(j["description"]) else j["description"]
+    j["company_check"], j["company_why"] = company_check(j, j["text"])
+
+
+# ---------------------------------------------------------------------------
+# Creating the application for one job (the normal JobPilot steps)
+# ---------------------------------------------------------------------------
+def create_application(j: dict, base_resume: str, rules: list, by_name: dict, min_fit: int) -> tuple[str, str, int | None]:
+    """(action, detail, fit). Runs the duplicate check, your conditions, the fit check, then writes the documents."""
+    header = f"{j['title']} at {j['company']}\nLocation: {j['location']}\n" + (f"Pay: {j['pay']}\n" if j["pay"] else "")
+    text = j["text"] if j["title"].lower() in j["text"].lower()[:400] else header + "\n" + j["text"]
+    required = {k: v for k, v in jp.required_restrictions_in_text(text).items() if k in jp.skip_restrictions()}
+    if required:
+        return "Skipped", "requires " + ", ".join(jp.RESTRICTION_LABELS[k].lower() for k in required), None
+    hits = jp.posting_mentions_blocked(text)
+    if hits:
+        return "Skipped", "posting mentions " + ", ".join(hits), None
+
+    def check(analysis):
+        for prev in by_name.get(jp._same_job_name(analysis.get("company"), analysis.get("job_title")), []):
+            if jp._same_location(prev.get("location"), analysis.get("job_location")):
+                raise jp.AlreadyDone(prev)
+        score = jp.fit_score(analysis)
+        reasons = jp.condition_failures(analysis)
+        if reasons:
+            raise jp.NotAFit(analysis, score, reasons)
+        if min_fit and score is not None and score < min_fit:
+            raise jp.NotAFit(analysis, score)
+
+    try:
+        data = jp._tailor_one(text, j["url"], base_resume, rules, check, jp.study_wanted(None))
+        folder = jp.write_application(data)
+    except jp.AlreadyDone as err:
+        return "Already done", jp.describe_previous(err.previous), None
+    except jp.NotAFit as err:
+        jp.log_not_a_fit(err, j["url"])
+        fit = err.analysis.get("fit") or {}
+        return ("Skipped" if err.reasons else "Not a fit",
+                "; ".join(err.reasons) if err.reasons else str(fit.get("reason", "")), err.score)
+    except Exception as err:
+        return "Failed", str(err)[:200], None
+    by_name.setdefault(jp._same_job_name(data.get("company"), data.get("job_title")), []).append(
+        {"company": data.get("company"), "title": data.get("job_title"), "location": data.get("job_location"),
+         "date": data.get("applied_date"), "folder": folder.name})
+    flags = data.get("restriction_flags")
+    return "Created", folder.name + (f" [FLAG: {flags}]" if flags else ""), data.get("fit_score")
+
+
+# ---------------------------------------------------------------------------
+# The list: a small history file plus the Excel workbook made from it
+# ---------------------------------------------------------------------------
+def state_path() -> Path:
+    return search_dir() / "search_history.json"
+
+
+def load_state() -> dict:
+    try:
+        return json.loads(state_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(state: dict):
+    state_path().write_text(json.dumps(state, indent=1, default=str), encoding="utf-8")
+
+
+def state_key(j: dict) -> str:
+    return jp.job_key(j["url"]) or j["url"]
+
+
+COLUMNS = [("Found", 17), ("Posted", 12), ("Age (days)", 9), ("Job Title", 38), ("Company", 24), ("Location", 22),
+           ("Found On", 18), ("Job Link", 14), ("Also Listed At", 16), ("Posting", 22), ("Company Check", 14),
+           ("Company Check Details", 36), ("Action", 14), ("Fit %", 8), ("Details", 50), ("Pay (posting)", 20)]
+ACTION_COLORS = {"Created": "E3F4E8", "New": "FFF4D6", "Not a fit": "EEEEEE", "Skipped": "EEEEEE",
+                 "Closed": "FDE7E5", "Suspicious": "FDE7E5", "Failed": "FDE7E5", "Already done": "EEEEEE"}
+
+
+def write_workbook(state: dict) -> Path | None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    path = jp.OUTPUT_DIR.resolve().parent / RESULTS_NAME
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Jobs Found"
+    for col, (name, width) in enumerate(COLUMNS, 1):
+        cell = ws.cell(row=1, column=col, value=name)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F3A5F")
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+        ws.column_dimensions[cell.column_letter].width = width
+    ws.freeze_panes = "E2"
+    today = date.today()
+    rows = sorted(state.values(), key=lambda r: (r.get("found", ""), r.get("posted", "")), reverse=True)
+    for r, entry in enumerate(rows, 2):
+        posted = parse_date(entry.get("posted"))
+        values = [entry.get("found", ""), posted, (today - posted).days if posted else "", entry.get("title", ""),
+                  entry.get("company", ""), entry.get("location", ""), ", ".join(entry.get("sources", [])),
+                  "Open posting", "", entry.get("posting", ""), entry.get("company_check", ""),
+                  entry.get("company_why", ""), entry.get("action", ""), entry.get("fit"), entry.get("detail", ""),
+                  entry.get("pay", "")]
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row=r, column=col, value=value)
+            cell.alignment = Alignment(vertical="top", wrap_text=col in (4, 12, 15))
+        link = ws.cell(row=r, column=8)
+        link.hyperlink, link.font = entry.get("url", ""), Font(color="1F5FBF", underline="single")
+        others = entry.get("also_on") or []
+        if others:
+            other = ws.cell(row=r, column=9, value=f"Other listing ({len(others)})" if len(others) > 1 else "Other listing")
+            other.hyperlink, other.font = others[0], Font(color="1F5FBF", underline="single")
+        ws.cell(row=r, column=2).number_format = "yyyy-mm-dd"
+        color = ACTION_COLORS.get(entry.get("action", ""))
+        if color:
+            ws.cell(row=r, column=13).fill = PatternFill("solid", fgColor=color)
+    ws.auto_filter.ref = ws.dimensions
+    notes = wb.create_sheet("How to read this")
+    for line in ["Made by  jobpilot search. It is rebuilt on every search; keep your own notes in the tracker.",
+                 "One row per job. The same job found on several sites is one row (see Also Listed At).",
+                 "Jobs already in your tracker or applications folder are not listed.",
+                 "Action: Created = documents are in the applications folder and the tracker. New = listed only "
+                 "(auto_create is off, the per-run limit was reached, or the posting could not be checked).",
+                 "Not a fit / Skipped = stopped by the fit score or one of your conditions (see Details).",
+                 "Closed = the posting was gone or no longer taking applications. Suspicious = warning signs found.",
+                 "Company Check is a screen for common scam signs. It is not proof that a company is real: "
+                 "look the company up yourself before sharing personal details.",
+                 "Rows older than 30 days are removed."]:
+        notes.append([line])
+    notes.column_dimensions["A"].width = 130
+    try:
+        wb.save(path)
+    except PermissionError:
+        print(f"Could not update {path.name}: it is open in Excel. Close it and run the search again "
+              "(nothing found is lost).")
+        return None
+    return path
+
+
+# ---------------------------------------------------------------------------
+# One search run
+# ---------------------------------------------------------------------------
+def run_search(list_only: bool = False, limit: int | None = None) -> dict:
+    cfg = settings()
+    today = date.today()
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])} (postings up to {cfg['max_age_days']} days old)")
+    found, report = collect(cfg)
+    for name, result in report.items():
+        print(f"  {name:11} {result if isinstance(result, str) else str(result) + ' postings'}")
+    if not any(isinstance(v, int) for v in report.values()):
+        print("No site could be searched. Check your internet connection, then run  jobpilot search  again.")
+
+    left_out = {}
+    kept = []
+    for j in found:
+        why = keep(j, cfg, today)
+        if why:
+            left_out[why] = left_out.get(why, 0) + 1
+        else:
+            kept.append(j)
+    merged = merge(kept)
+    linked, by_name, skips = already_handled()
+    state = load_state()
+    for key in [k for k, v in state.items()
+                if (parse_date(v.get("found", "")[:10]) or today) < today - timedelta(days=30)]:
+        del state[key]
+
+    new, applied, skipped_before, seen_before = [], 0, 0, 0
+    for j in merged:
+        if applied_before(j, linked, by_name):
+            applied += 1
+        elif any((jp.job_key(u) or "") in skips for u in [j["url"], *j["also_on"]]):
+            skipped_before += 1
+        elif state_key(j) in state or any((jp.job_key(u) or u) in state for u in j["also_on"]):
+            seen_before += 1
+        else:
+            new.append(j)
+    print(f"\n{len(found)} postings read, {len(kept)} match your titles and dates, {len(merged)} after merging "
+          f"the same job from different sites.")
+    print(f"  {applied} already in your tracker, {skipped_before} skipped before as not a fit, "
+          f"{seen_before} listed by an earlier search, {len(new)} new.")
+
+    # Jobs listed earlier but not yet created (limit reached, or a list-only run) get another chance while fresh.
+    waiting = [dict(v, posted=parse_date(v.get("posted")), text=v.get("text", ""), description=v.get("text", ""))
+               for v in state.values() if v.get("action") == "New" and v.get("posting", "").startswith("Open")
+               and parse_date(v.get("posted")) and (today - parse_date(v.get("posted"))).days <= int(cfg["max_age_days"])
+               and not applied_before(dict(v, also_on=v.get("also_on", [])), linked, by_name)]
+
+    for n, j in enumerate(new, 1):
+        if cfg["verify_postings"]:
+            print(f"  Checking {n} of {len(new)}: {j['title']} at {j['company']}")
+            verify(j)
+        else:
+            j["posting"], j["text"] = "Not checked", j["description"]
+            j["company_check"], j["company_why"] = company_check(j, j["description"])
+        if j["posting"] == "Closed":
+            j["action"], j["detail"] = "Closed", "the posting is gone or no longer taking applications"
+        elif j["company_check"] == "Suspicious":
+            j["action"], j["detail"] = "Suspicious", j["company_why"]
+        else:
+            j["action"], j["detail"] = "New", ""
+
+    create = cfg["auto_create"] and not list_only
+    cap = int(limit if limit is not None else cfg["max_applications_per_run"])
+    ready = [j for j in waiting + new if j.get("action") == "New" and j["posting"].startswith("Open")
+             and j.get("company_check") != "Suspicious" and len(j.get("text", "")) >= 400]
+    created = 0
+    if create and ready:
+        jp.check_api_key()
+        base_resume = jp.BASE_TEXT.read_text(encoding="utf-8") if jp.BASE_TEXT.exists() else ""
+        if not base_resume:
+            print('No base resume yet, so no applications were created. Run:  jobpilot setup --resume "My_Resume.docx"')
+        else:
+            rules = jp.load_rules()
+            try:
+                min_fit = int(float(jp.cfg("conditions.min_fit_score") or 0))
+            except (TypeError, ValueError):
+                min_fit = 70
+            print(f"\nCreating applications for up to {cap} of {len(ready)} open, matching jobs...")
+            for j in ready:
+                if created >= cap:
+                    j["detail"] = "waiting: the limit for this run was reached (max_applications_per_run)"
+                    continue
+                print(f"\n{j['title']} at {j['company']}")
+                j["action"], j["detail"], j["fit"] = create_application(j, base_resume, rules, by_name, min_fit)
+                print(f"  -> {j['action']}: {j['detail']}")
+                created += j["action"] == "Created"
+    elif ready:
+        for j in ready:
+            j["detail"] = j.get("detail") or ("list only: run  jobpilot search  to create it" if list_only
+                                              else "listed only (job_search.auto_create is off)")
+    for j in new:
+        if j["action"] == "New" and not j.get("detail"):
+            j["detail"] = ("the posting could not be opened to check it; open the link yourself"
+                           if not j["posting"].startswith("Open") else
+                           "the posting text was too short to read; run it yourself with  jobpilot tailor")
+
+    for j in waiting + new:
+        key = state_key(j)
+        previous = state.get(key, {})
+        state[key] = {"found": previous.get("found", stamp), "posted": j["posted"].isoformat() if j["posted"] else "",
+                      "title": j["title"], "company": j["company"], "location": j["location"],
+                      "sources": j.get("sources", []), "url": j["url"], "also_on": j.get("also_on", []),
+                      "posting": j.get("posting", ""), "company_check": j.get("company_check", ""),
+                      "company_why": j.get("company_why", ""), "action": j["action"], "fit": j.get("fit"),
+                      "detail": j.get("detail", ""), "pay": j.get("pay", ""),
+                      "text": j.get("text", "")[:20000] if j["action"] == "New" else ""}
+    save_state(state)
+    path = write_workbook(state)
+
+    rows = [[j["action"], j["company"], j["title"], j["location"], ", ".join(j.get("sources", [])),
+             (today - j["posted"]).days if j["posted"] else "", j.get("company_check", ""), j.get("detail", "")]
+            for j in waiting + new]
+    if rows:
+        print()
+        jp.print_table(["Result", "Company", "Job title", "Location", "Found on", "Days", "Company", "Details"], rows,
+                       title=f"Jobs from this search: {created} created, {len(rows)} listed")
+    else:
+        print("\nNo new jobs this time.")
+    if path:
+        print(f"\nThe list with every link: {path}")
+    return {"report": report, "found": len(found), "kept": len(kept), "merged": len(merged), "new": len(new),
+            "created": created, "left_out": left_out, "workbook": str(path) if path else ""}
+
+
+# ---------------------------------------------------------------------------
+# Running it by itself, a few times a day
+# ---------------------------------------------------------------------------
+def schedule_times(cfg: dict) -> list[str]:
+    times = []
+    for value in cfg["schedule_times"]:
+        match = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(value))
+        if match and int(match.group(1)) < 24 and int(match.group(2)) < 60:
+            times.append(f"{int(match.group(1)):02d}:{match.group(2)}")
+    return sorted(set(times))
+
+
+def _existing_tasks() -> list[str]:
+    done = subprocess.run(["schtasks", "/Query", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
+    return sorted({line.split(",")[0].strip('"').lstrip("\\") for line in done.stdout.splitlines()
+                   if TASK_NAME in line})
+
+
+def unschedule() -> int:
+    if not sys.platform.startswith("win"):
+        print("Remove the JobPilot lines from your crontab:  crontab -e")
+        return 0
+    removed = 0
+    for name in _existing_tasks():
+        removed += subprocess.run(["schtasks", "/Delete", "/F", "/TN", name], capture_output=True).returncode == 0
+    print(f"Removed {removed} scheduled search(es).")
+    return removed
+
+
+def schedule() -> list[str]:
+    cfg = settings()
+    times = schedule_times(cfg)
+    if not times:
+        sys.exit('No valid times in job_search.schedule_times. Use 24-hour times such as ["08:00", "13:00", "18:00"].')
+    folder = Path.cwd()
+    script = Path(jp.__file__).resolve()
+    log = search_dir().resolve() / "search_log.txt"
+    if not sys.platform.startswith("win"):
+        print("Add these lines to your crontab (run  crontab -e ):")
+        for t in times:
+            hour, minute = t.split(":")
+            print(f'  {int(minute)} {int(hour)} * * *  cd "{folder}" && "{sys.executable}" "{script}" search >> "{log}" 2>&1')
+        return times
+    runner = folder / "jobpilot_search_task.bat"
+    runner.write_text("@echo off\r\n"
+                      "rem Started by Windows Task Scheduler (made by: jobpilot search --schedule)\r\n"
+                      f'cd /d "{folder}"\r\n'
+                      "set PYTHONIOENCODING=utf-8\r\n"
+                      f'echo ===== %date% %time% =====>> "{log}"\r\n'
+                      f'"{sys.executable}" "{script}" search >> "{log}" 2>&1\r\n', encoding="utf-8")
+    unschedule()
+    for n, t in enumerate(times, 1):
+        done = subprocess.run(["schtasks", "/Create", "/F", "/SC", "DAILY", "/ST", t, "/TN", f"{TASK_NAME} {n}",
+                               "/TR", f'"{runner}"'], capture_output=True, text=True, errors="replace")
+        if done.returncode != 0:
+            sys.exit(f"Windows could not create the scheduled task for {t}:\n  {(done.stderr or done.stdout).strip()}")
+    print(f"JobPilot will search every day at {', '.join(times)} (Windows Task Scheduler, while you are signed in "
+          f"and the computer is on).\n  Each run adds to: {log}\n  Results: {folder / RESULTS_NAME}\n"
+          "Change the times in job_search.schedule_times and run this command again. "
+          "Stop with:  jobpilot search --unschedule")
+    return times
+
+
+def cmd_search(args):
+    if getattr(args, "unschedule", False):
+        unschedule()
+    elif getattr(args, "schedule", False):
+        schedule()
+    else:
+        run_search(list_only=getattr(args, "list_only", False), limit=getattr(args, "limit", None))

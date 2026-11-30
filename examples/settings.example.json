@@ -50,5 +50,31 @@
     "interview_questions": false,
     "question_count": 25,
     "format": "pdf"
+  },
+  "job_search": {
+    "titles": [
+      "Senior SDET",
+      "QA Automation Engineer",
+      "Software Engineer in Test"
+    ],
+    "locations": [
+      "United States"
+    ],
+    "remote_only": false,
+    "max_age_days": 7,
+    "auto_create": true,
+    "max_applications_per_run": 5,
+    "schedule_times": [
+      "08:00",
+      "13:00",
+      "18:00"
+    ],
+    "adzuna_app_id": "",
+    "adzuna_app_key": "",
+    "company_boards": {
+      "greenhouse": [],
+      "lever": [],
+      "ashby": []
+    }
   }
 }

@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import jobpilot as jp
 
 SCRIPT = Path(jp.__file__).resolve()
-ALLOWED_COMMANDS = {"tailor", "study", "check", "track"}
+ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search"}
 MAX_BODY = 2_000_000  # bytes; a pasted job description is far smaller
 
 
@@ -217,6 +217,9 @@ def build_command(request: dict) -> list[str]:
         for flag in ("study", "questions", "force", "ignore_fit", "no_study"):
             if options.get(flag):
                 argv.append("--" + flag.replace("_", "-"))
+    elif command == "search":
+        if request.get("list_only"):
+            argv.append("--list-only")
     elif command == "study":
         folder = str(request.get("folder") or "")
         if not _safe_folder(folder):
@@ -509,6 +512,13 @@ legend { font-weight: 700; padding: 0 6px; }
       <div class="row">
         <button class="primary" id="run">Create applications</button>
         <button class="secondary" id="check">Check setup</button>
+      </div>
+      <h2 style="margin-top:18px">Find jobs for me</h2>
+      <p class="hint">Searches several job sites for your titles, leaves out jobs you already applied to, checks each
+        posting, and writes Job_Search_Results.xlsx. Set the titles and sites under Settings.</p>
+      <div class="row">
+        <button class="primary" id="search-run">Search and create applications</button>
+        <button class="secondary" id="search-list">Search, list only</button>
         <span class="count" id="run-state"></span>
       </div>
     </div>
@@ -596,6 +606,23 @@ legend { font-weight: 700; padding: 0 6px; }
           <label>Minimum salary (yearly, 0 = off)</label>
           <input type="number" min="0" step="1000" data-path="conditions.min_salary" data-type="number">
         </fieldset>
+        <fieldset><legend>Job search</legend>
+          <label>Job titles to search for <span class="hint">comma separated</span></label>
+          <input type="text" data-path="job_search.titles" data-type="list">
+          <label>Places <span class="hint">comma separated, e.g. United States, Dallas TX</span></label>
+          <input type="text" data-path="job_search.locations" data-type="list">
+          <div class="checks">
+            <label><input type="checkbox" data-path="job_search.remote_only"> Remote jobs only</label>
+            <label><input type="checkbox" data-path="job_search.verify_postings"> Check each posting and company</label>
+            <label><input type="checkbox" data-path="job_search.auto_create"> Create applications for good matches</label>
+          </div>
+          <label>Newest postings only (days)</label>
+          <input type="number" min="1" max="30" data-path="job_search.max_age_days" data-type="number">
+          <label>Applications per search, at most</label>
+          <input type="number" min="0" max="20" data-path="job_search.max_applications_per_run" data-type="number">
+          <label>Automatic search times <span class="hint">comma separated, 24-hour; then run  jobpilot search --schedule  once</span></label>
+          <input type="text" data-path="job_search.schedule_times" data-type="list">
+        </fieldset>
         <fieldset><legend>Study material</legend>
           <div class="checks">
             <label><input type="checkbox" data-path="study_material.enabled"> Study guide for every job</label>
@@ -670,7 +697,7 @@ async function startRun(request) {
   } catch (err) { toast(err.message); }
 }
 function setBusy(busy) {
-  ["run", "check", "track"].forEach((id) => { $(id).disabled = busy; });
+  ["run", "check", "track", "search-run", "search-list"].forEach((id) => { $(id).disabled = busy; });
   $("run-state").textContent = busy ? "Working..." : "";
 }
 async function poll(id, offset) {
@@ -702,6 +729,8 @@ $("run").addEventListener("click", () => {
     ignore_fit: $("opt-ignore-fit").checked, parallel: $("parallel").value } });
 });
 $("check").addEventListener("click", () => startRun({ command: "check" }));
+$("search-run").addEventListener("click", () => startRun({ command: "search" }));
+$("search-list").addEventListener("click", () => startRun({ command: "search", list_only: true }));
 $("track").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "track" }); });
 
 // Applications

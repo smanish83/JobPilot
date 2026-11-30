@@ -41,6 +41,7 @@ Everything the window does is a normal JobPilot command, so the documents, track
 
 | Command | What it does |
 |---|---|
+| `jobpilot search` | Finds new jobs on several sites, lists them in Excel and creates applications (see section 16) |
 | `jobpilot ui` | Opens the JobPilot window in your browser (see section 2) |
 | `jobpilot init` | Guided setup: connection to Claude (Claude Code sign-in or API key), resume, work-authorization line |
 | `jobpilot check` | Checks everything is installed and set up |
@@ -371,7 +372,65 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 - Your resume and the job posting are sent to Anthropic to generate the documents: directly through the API with an API key, or through Claude Code when you use its sign-in. With Claude Code, each request runs from an empty temporary folder with all of Claude Code's tools turned off, so it only reads what JobPilot sends. Nothing else is sent anywhere.
 - Your personal files stay on your computer, in `.resume_agent` and your `applications` folder. Don't put your API key in shared files.
 
-## 16. FAQ
+## 16. Finding jobs automatically
+
+`jobpilot search` looks for new jobs for you, lists them in Excel and creates the applications for the good ones. In the JobPilot window, use **Find jobs for me** on the first tab.
+
+| Command | What it does |
+|---|---|
+| `jobpilot search` | Search now, list the jobs, and create applications for good matches |
+| `jobpilot search --list-only` | Only make the list |
+| `jobpilot search --limit 3` | Create at most 3 applications this time |
+| `jobpilot search --schedule` | Search automatically every day at your `schedule_times` |
+| `jobpilot search --unschedule` | Stop the automatic searches |
+
+**What one search does**
+
+1. **Searches several sites** for your job titles and keeps postings up to `max_age_days` old (7 by default).
+2. **Merges duplicates.** The same job on LinkedIn and on another site becomes one entry, matched by link or by company, title and place.
+3. **Leaves out what you've handled:** jobs in your tracker or `applications` folder, jobs skipped before as not a fit, and jobs an earlier search already listed.
+4. **Checks each posting.** It opens the link: is the job still there and still taking applications? It also screens the posting for common scam signs (contact only through a chat app, fees you pay, requests for your SSN or bank details, applications to a personal email address, a hidden company name).
+5. **Writes `Job_Search_Results.xlsx`** next to your tracker: date found, date posted, title, company, location, the sites, a link to the posting (and the other listing), the posting and company checks, what JobPilot did and why.
+6. **Creates applications** for open, genuine-looking postings, through the normal JobPilot steps: duplicate check, your conditions (including citizenship / green card / clearance), the fit score, then the resume, cover letter and requirements document. At most `max_applications_per_run` per search; the rest wait for the next search.
+
+**The sites**
+
+| Site | Notes |
+|---|---|
+| `linkedin` | Public job search, by title and place |
+| `remotive`, `remoteok`, `jobicy`, `himalayas` | Remote-job boards; only jobs open to your `countries_ok` |
+| `themuse` | Software engineering jobs |
+| `adzuna` | Collects postings from many job boards and company sites. Needs a free key from developer.adzuna.com: set `adzuna_app_id` and `adzuna_app_key` |
+| `greenhouse`, `lever`, `ashby` | The careers pages of companies you name in `company_boards`, e.g. `"greenhouse": ["stripe"]` |
+
+**Indeed** does not allow automatic searching, so it is not searched directly; Adzuna covers many of the same postings. You can still paste any Indeed job into `jobpilot tailor` or the window. If a site is down or blocks the search, the others still run, and the first lines of the output say what each site returned.
+
+**Settings** (`job_search` section of the configuration file; the main ones are also in the window's Settings tab)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `titles` | Senior SDET, QA Automation Engineer, Software Engineer in Test | What to search for |
+| `locations` | `["United States"]` | Places for sites that search by place |
+| `remote_only` | `false` | Only remote jobs |
+| `max_age_days` | `7` | Ignore older postings |
+| `sources` | all of the above | Which sites to search |
+| `title_must_include_any`, `title_exclude` | QA / SDET / Test words; Manager, Director, Intern... | A posting's title must contain one of the first list and none of the second |
+| `exclude_companies` | `[]` | Companies you never want listed |
+| `verify_postings` | `true` | Open each posting to check it and the company |
+| `auto_create` | `true` | Create applications for good matches (`false` = list only) |
+| `max_applications_per_run` | `5` | Limit per search, to control cost |
+| `schedule_times` | `["08:00", "13:00", "18:00"]` | When the automatic searches run (24-hour times; two, three or more) |
+
+**Running it 2-3 times a day.** Set `schedule_times`, then run `jobpilot search --schedule` once, from the JobPilot folder. On Windows this creates one Task Scheduler task per time ("JobPilot Search 1", "2", ...). They run while you are signed in and the computer is on, and each run adds to `applications\_search\search_log.txt`. After changing the times, run the command again. On Mac/Linux the command prints the lines to add to your crontab.
+
+**Good to know**
+
+- The company check is a screen for warning signs, **not proof** that a company is real. Look a company up before sharing personal details.
+- A posting that can't be opened for checking is listed as *Could not check* and is not created automatically.
+- Close `Job_Search_Results.xlsx` before a search; if it is open, the results are kept and written next time.
+- Automatic runs create applications without asking, so each one uses your Claude connection. Lower `max_applications_per_run`, or set `auto_create` to `false`, if you'd rather review the list first.
+
+## 17. FAQ
 
 **Can I use it for any profession?** Yes. Nothing is tied to one field; it works from your resume and the posting.
 
