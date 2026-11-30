@@ -665,6 +665,13 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
                and parse_date(v.get("posted")) and (today - parse_date(v.get("posted"))).days <= int(cfg["max_age_days"])
                and not applied_before(dict(v, also_on=v.get("also_on", [])), linked, by_name)]
 
+    # Settings may have changed since a job was listed (titles, area): judge waiting jobs again. One that no
+    # longer fits is forgotten, so a later search can list it afresh if it fits after all.
+    for j in list(waiting):
+        if keep({**j, "source": (j.get("sources") or [""])[0]}, cfg, today):
+            waiting.remove(j)
+            state.pop(state_key(j), None)
+
     for n, j in enumerate(new, 1):
         if cfg["verify_postings"]:
             print(f"  Checking {n} of {len(new)}: {j['title']} at {j['company']}")
@@ -722,7 +729,7 @@ def run_search(list_only: bool = False, limit: int | None = None) -> dict:
                       "sources": j.get("sources", []), "url": j["url"], "also_on": j.get("also_on", []),
                       "posting": j.get("posting", ""), "company_check": j.get("company_check", ""),
                       "company_why": j.get("company_why", ""), "action": j["action"], "fit": j.get("fit"),
-                      "detail": j.get("detail", ""), "pay": j.get("pay", ""),
+                      "detail": j.get("detail", ""), "pay": j.get("pay", ""), "kind": j.get("kind", ""),
                       "text": j.get("text", "")[:20000] if j["action"] == "New" else ""}
     save_state(state)
     path = write_workbook(state)

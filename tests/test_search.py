@@ -303,3 +303,13 @@ def test_without_an_area_the_old_settings_still_work(jp):
     configure(jp, job_search={"locations": ["United States"], "remote_only": True})
     cfg = js.settings()
     assert js.place_ok(entry(location="Remote"), cfg) and not js.place_ok(entry(location="Boston, MA", source="The Muse"), cfg)
+
+
+def test_waiting_jobs_are_judged_again_when_the_area_changes(jp, sites, fake_model):
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True})
+    js.run_search(list_only=True)                         # nationwide: Example (Remote) and Northwind (Dallas) wait
+    assert len(history()) == 2
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": [], "auto_create": True, "include_remote": False,
+                              "local_area": {"center": "Seattle, WA", "radius_miles": 40, "places": ["Seattle"]}})
+    result = js.run_search()
+    assert result["created"] == 0 and fake_model.calls == [] and history() == {}
