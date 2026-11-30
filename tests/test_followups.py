@@ -71,7 +71,7 @@ def test_file_columns_and_what_you_typed_is_kept(jp):
     wb = load_workbook(out)
     ws = wb["Follow-ups"]
     header = [c.value for c in ws[1]]
-    assert header[:6] == ["Company", "Reference", "Recruiter Email", "Recruiter Name", "Subject", "Mail Content"]
+    assert header[:7] == ["Company", "Action", "Reference", "Recruiter Email", "Recruiter Name", "Subject", "Mail Content"]
     for row in ws.iter_rows(min_row=2):
         cells = dict(zip(header, row))
         if cells["Company"].value == "McKesson":
@@ -93,7 +93,7 @@ def test_command_writes_the_file_next_to_the_tracker(jp, run, capsys, monkeypatc
     monkeypatch.setattr(jp, "run_status_update", lambda **kw: False)
     run("followups")
     out = capsys.readouterr().out
-    assert Path("Job_Followup_Emails.xlsx").exists() and "follow-up email(s) ready" in out
+    assert Path("Job_Followup_Emails.xlsx").exists() and "follow-up email(s) ready to send" in out
     assert "does not send" in out
 
 
@@ -101,3 +101,39 @@ def test_person_names(jp):
     assert fu.person_name("Bianca Convento") == "Bianca Convento"
     assert fu.person_name("susanna.penrod@transcore.com") == "Susanna Penrod"
     assert fu.person_name("Michaels Stores") == "" and fu.person_name("no-reply@acme.com") == ""
+
+
+def test_action_column_is_yours(jp):
+    path, out = tracker(jp), Path("Job_Followup_Emails.xlsx")
+    assert {e["Action"] for e in fu.build(path, out, today=TODAY)} == {"Send follow-up email"}
+    wb = load_workbook(out)
+    ws = wb["Follow-ups"]
+    header = [c.value for c in ws[1]]
+    assert "Got rejection" in ws.data_validations.dataValidation[0].formula1          # a list to pick from
+    picks = {"Ziosk": "Got rejection", "BusRight": "Not going ahead", "Initech": "Wait", "McKesson": "Call Jordan first"}
+    for row in ws.iter_rows(min_row=2):
+        cells = dict(zip(header, row))
+        cells["Action"].value = picks[cells["Company"].value]
+    wb.save(out)
+    entries = fu.build(path, out, today=TODAY)
+    assert {e["Company"]: e["Action"] for e in entries} == picks                     # kept, your own words too
+    assert [e["Company"] for e in entries][:2] == ["McKesson", "Initech"]            # open ones first, closed last
+    assert {e["Company"] for e in entries[2:]} == {"Ziosk", "BusRight"}
+
+
+def test_sent_on_marks_the_action_as_sent(jp):
+    path, out = tracker(jp), Path("Job_Followup_Emails.xlsx")
+    fu.build(path, out, today=TODAY)
+    wb = load_workbook(out)
+    ws = wb["Follow-ups"]
+    header = [c.value for c in ws[1]]
+    ws.cell(row=2, column=header.index("Sent On") + 1, value=datetime(2026, 11, 30))
+    company = ws.cell(row=2, column=1).value
+    wb.save(out)
+    by = {e["Company"]: e for e in fu.build(path, out, today=TODAY)}
+    assert by[company]["Action"] == "Follow-up sent"
+
+
+def test_your_own_action_choices(jp):
+    jp.SETTINGS["followups"] = {"actions": ["Call recruiter", "wait"]}
+    assert fu.actions()[-1] == "Call recruiter" and fu.actions().count("Wait") == 1

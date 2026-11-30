@@ -305,7 +305,7 @@ Jobs skipped by a condition are listed in `applications\skipped_not_a_fit.csv` w
 
 **study_material**: study guide and interview Q&A, only when you want them. See section 11.
 
-**followups**: when a waiting application gets a follow-up email and how it is signed (`after_days`, `applied_after_days`, `your_name`, `your_phone`). See section 13.
+**followups**: when a waiting application gets a follow-up email and how it is signed (`after_days`, `applied_after_days`, `your_name`, `your_phone`), and extra choices for the Action column (`actions`). See section 13.
 
 **Older settings files** (version 2.3 and earlier) are upgraded automatically the next time you run `jobpilot settings`: your values are kept, the new options are added, and the old file is saved as `settings.json.bak`.
 
@@ -399,10 +399,11 @@ setx JOBSTATUS_GMAIL_APP_PASSWORD "xxxx xxxx xxxx xxxx"
 `jobpilot followups` writes **`Job_Followup_Emails.xlsx`** next to the tracker: one ready-to-send email for every application that is waiting on someone.
 
 - **Who is listed.** Jobs at *Recruiter Screen*, *Technical Interview*, *Final Interview* or *Offer* with no news for 3 days (`followups.after_days`), and plain *Applied* jobs after 14 days (`applied_after_days`) when a real person wrote to you about them. Rejected, withdrawn and closed jobs are never listed, and a job entered twice gets one email.
-- **Columns.** Company, Reference (job title, requisition number, posting link), Recruiter Email, Recruiter Name, Subject, Mail Content, Status, Last Contact, Days Waiting, Sent On and Notes.
+- **Columns.** Company, Action, Reference (job title, requisition number, posting link), Recruiter Email, Recruiter Name, Subject, Mail Content, Status, Last Contact, Days Waiting, Sent On and Notes.
 - **Recruiter email.** Taken from the tracker's *Contact* column, or from the person who emailed you about the job (the Email Log tab). Automated senders (no-reply, scheduling bots, job-board alerts) are never used. When no person is known, the cell is empty and Notes says so: type the address in, and it is kept.
 - **Wording.** A thank-you and a request for an update after an interview; a short check-in for an application. Signed with the name on your resume (`followups.your_name`, `your_phone`).
-- **Your changes are kept.** Recruiter Email, Recruiter Name, Sent On and Notes survive every refresh. Once you put a date in **Sent On**, that row moves to the bottom and its text is left as you sent it.
+- **Action: your decision for each row.** Pick it from the list in the cell: *Send follow-up email* (the default), *Follow-up sent*, *Wait*, *Got rejection* or *Not going ahead*. You can type your own words too, or add choices to the list with `followups.actions`. Rows are ordered by it: to send first, then *Wait*, then sent, then *Got rejection* / *Not going ahead* in grey at the bottom. The tracker's own Status is not changed by this column.
+- **Your changes are kept.** Action, Recruiter Email, Recruiter Name, Sent On and Notes survive every refresh. Once you put a date in **Sent On**, the Action becomes *Follow-up sent* and the email text is left as you sent it.
 
 JobPilot never sends email; it only writes the file. Copy the Subject and Mail Content into your mail program, or reply on the recruiter's last message so it stays in the same thread. Statuses are updated from your email first; `jobpilot followups --no-status-update` skips that. In the window: **Write follow-up emails** on the Applications tab.
 

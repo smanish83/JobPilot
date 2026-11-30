@@ -58,7 +58,8 @@
     "after_days": 3,
     "applied_after_days": 14,
     "your_name": "",
-    "your_phone": ""
+    "your_phone": "",
+    "actions": []
   },
   "job_search": {
     "titles": [

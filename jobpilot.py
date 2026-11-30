@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.14.0"
+__version__ = "2.15.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -129,6 +129,7 @@ DEFAULT_SETTINGS = {
         "applied_after_days": 14,        # plain applications with a known recruiter: after this many days
         "your_name": "",                 # signature ("" = the name on your resume)
         "your_phone": "",                # added under your name ("" = none)
+        "actions": [],                   # extra choices for the Action column, besides the built-in ones
     },
     "job_search": {                      # used by  jobpilot search
         "titles": ["Senior SDET", "QA Automation Engineer", "Software Engineer in Test"],  # what to search for

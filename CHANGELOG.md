@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.15.0 (2026-11-30)
+
+- **Action column in `Job_Followup_Emails.xlsx`.** Each row has your decision, picked from a list in the cell: *Send follow-up email* (default), *Follow-up sent*, *Wait*, *Got rejection*, *Not going ahead*, or your own words. It is kept on every refresh, colors the cell, and orders the rows: to send first, closed ones in grey at the bottom. A date in Sent On sets it to *Follow-up sent*. `followups.actions` adds your own choices.
+
 ## 2.14.0 (2026-11-30)
 
 - **Follow-up emails.** `jobpilot followups` writes `Job_Followup_Emails.xlsx` next to the tracker: one ready-to-send email (Company, Reference, Recruiter Email, Recruiter Name, Subject, Mail Content, Status, Last Contact, Days Waiting) for each interview stage with no news and each older application a real person wrote to you about. The recruiter's address comes from the tracker's Contact column or the person who emailed you; automated senders are never used.

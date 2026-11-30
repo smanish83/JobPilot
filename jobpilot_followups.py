@@ -26,14 +26,30 @@ ROBOTS = re.compile(r"no-?reply|do-?not-?reply|donotreply|notification|calendar|
                     r"onmicrosoft\.com|linkedin\.com|indeed\.com|glassdoor|dice\.com|applyonline|oraclecloud|"
                     r"adp\.com|dayforce|jobalerts|alerts?@|notify@|noreplies|^(?:talent|careers|jobs|hr|recruiting|"
                     r"recruitment|info|support|hello|team)@|\.hr@|sender@|workflow", re.I)
-COLUMNS = [("Company", 24), ("Reference", 40), ("Recruiter Email", 34), ("Recruiter Name", 20), ("Subject", 44),
+COLUMNS = [("Company", 24), ("Action", 22), ("Reference", 40), ("Recruiter Email", 34), ("Recruiter Name", 20), ("Subject", 44),
            ("Mail Content", 90), ("Status", 18), ("Last Contact", 13), ("Days Waiting", 9), ("Sent On", 13),
            ("Notes", 40)]
-KEPT = ("Recruiter Email", "Recruiter Name", "Sent On", "Notes")  # yours: never overwritten by a refresh
+KEPT = ("Action", "Recruiter Email", "Recruiter Name", "Sent On", "Notes")  # yours: never overwritten by a refresh
+ACTIONS = ["Send follow-up email", "Follow-up sent", "Wait", "Got rejection", "Not going ahead"]  # the Action choices
+SEND, SENT, CLOSED = "Send follow-up email", "Follow-up sent", ("Got rejection", "Not going ahead")
+ACTION_COLORS = {"Send follow-up email": "DDEBF7", "Follow-up sent": "E2EFDA", "Wait": "FFF2CC",
+                 "Got rejection": "F8CBAD", "Not going ahead": "D9D9D9"}
+
+
+def actions() -> list[str]:
+    """The choices offered in the Action column: the built-in ones plus any of your own (followups.actions)."""
+    own = [str(a).strip() for a in settings().get("actions") or [] if str(a).strip()]
+    return ACTIONS + [a for a in own if a.lower() not in {x.lower() for x in ACTIONS}]
+
+
+def action_rank(entry: dict) -> int:
+    """Sort order: to send first, then waiting, then sent, then closed (rejected / not going ahead)."""
+    action = str(entry.get("Action") or "")
+    return 3 if action in CLOSED else 2 if entry.get("Sent On") or action == SENT else 1 if action == "Wait" else 0
 
 
 def settings() -> dict:
-    return jp._merge({"after_days": 3, "applied_after_days": 14, "your_name": "", "your_phone": ""},
+    return jp._merge({"after_days": 3, "applied_after_days": 14, "your_name": "", "your_phone": "", "actions": []},
                      jp.cfg("followups", {}) or {})
 
 
@@ -221,12 +237,15 @@ def build(tracker: Path, out: Path, today: date | None = None, extra_contacts: d
                                                                            mm["subject"])] if m), "")
         reference = " | ".join(x for x in (title, request.strip("()"), f"last contact {last:%b} {last.day}" if last else "",
                                            f"tracker row {row['_row']}") if x)
-        entries.append({"Company": company, "Reference": reference, "Recruiter Email": email, "Recruiter Name": name,
+        action = str(old.get("Action") or "").strip() or SEND
+        if old.get("Sent On") and action == SEND:
+            action = SENT
+        entries.append({"Company": company, "Action": action, "Reference": reference, "Recruiter Email": email, "Recruiter Name": name,
                         "Subject": subject, "Mail Content": body, "Status": status, "Last Contact": last,
                         "Days Waiting": waiting, "Sent On": old.get("Sent On"),
                         "Notes": old.get("Notes") or note or ("" if email else "No recruiter email found: add it here"),
                         "Key": key})
-    entries.sort(key=lambda e: (e["Sent On"] is not None, -(e["Days Waiting"] or 0)))
+    entries.sort(key=lambda e: (action_rank(e), -(e["Days Waiting"] or 0)))
     write_workbook(entries, out)
     return entries
 
@@ -245,7 +264,14 @@ def write_workbook(entries: list[dict], path: Path):
         cell.alignment = Alignment(vertical="center", wrap_text=True)
         ws.column_dimensions[cell.column_letter].width = width
     ws.column_dimensions[ws.cell(row=1, column=len(heads)).column_letter].hidden = True
-    ws.freeze_panes = "B2"
+    ws.freeze_panes = "C2"
+    from openpyxl.worksheet.datavalidation import DataValidation
+    names = [name for name, _ in heads]
+    action_col = ws.cell(row=1, column=names.index("Action") + 1).column_letter
+    choice = DataValidation(type="list", formula1='"' + ",".join(a.replace(",", " ") for a in actions()) + '"',
+                            allow_blank=True, showErrorMessage=False)  # other text is allowed too
+    ws.add_data_validation(choice)
+    choice.add(f"{action_col}2:{action_col}{max(len(entries) + 1, 2) + 200}")
     for r, entry in enumerate(entries, 2):
         for col, (name, _) in enumerate(heads, 1):
             cell = ws.cell(row=r, column=col, value=entry.get(name))
@@ -253,14 +279,24 @@ def write_workbook(entries: list[dict], path: Path):
             if name in ("Last Contact", "Sent On") and entry.get(name):
                 cell.number_format = "yyyy-mm-dd"
         if not entry.get("Recruiter Email"):
-            ws.cell(row=r, column=3).fill = PatternFill("solid", fgColor="FDE7E5")
+            ws.cell(row=r, column=names.index("Recruiter Email") + 1).fill = PatternFill("solid", fgColor="FDE7E5")
+        action = str(entry.get("Action") or "")
+        if action in ACTION_COLORS:
+            ws.cell(row=r, column=names.index("Action") + 1).fill = PatternFill("solid", fgColor=ACTION_COLORS[action])
+        if action in CLOSED:  # nothing more to send: grey the row
+            for col in range(1, len(heads) + 1):
+                ws.cell(row=r, column=col).font = Font(color="808080")
     ws.auto_filter.ref = ws.dimensions
     notes = wb.create_sheet("How to use")
     for line in ["Made by  jobpilot followups  from your application tracker. Run  jobpilot status  first for current statuses.",
                  "One row per application that is waiting on a recruiter: every interview stage, plus applications with "
                  "a known recruiter contact and no reply.",
-                 "Yellow columns are yours and are kept when the file is refreshed: Recruiter Email, Recruiter Name, "
-                 "Sent On, Notes.",
+                 "Yellow columns are yours and are kept when the file is refreshed: Action, Recruiter Email, "
+                 "Recruiter Name, Sent On, Notes.",
+                 "Action is your decision for each row, picked from the list in the cell: Send follow-up email (the "
+                 "default), Follow-up sent, Wait, Got rejection, Not going ahead. You can also type your own words.",
+                 "Rows are ordered: to send first, then Wait, then sent, then Got rejection / Not going ahead (grey). "
+                 "The tracker's own Status is not changed by this file.",
                  "A red Recruiter Email cell means no person's address was found (only a scheduling robot or none): "
                  "add it yourself, or reply inside the original email thread.",
                  "To send: copy the Subject and Mail Content into your mail program, read it, adjust it, send it. "
@@ -288,8 +324,10 @@ def cmd_followups(args):
         print("No application is waiting on a recruiter right now.")
         return
     rows = [[e["Company"], e["Status"], e["Days Waiting"] if e["Days Waiting"] is not None else "-",
-             e["Recruiter Email"] or "(add it)", e["Subject"], "sent " + str(e["Sent On"])[:10] if e["Sent On"] else ""]
+             e["Recruiter Email"] or "(add it)", e["Subject"],
+             e["Action"] + (" " + str(e["Sent On"])[:10] if e["Sent On"] else "")]
             for e in entries]
-    jp.print_table(["Company", "Status", "Days", "Recruiter email", "Subject", ""], rows,
-                   title=f"{len(entries)} follow-up email(s) ready")
+    to_send = sum(1 for e in entries if action_rank(e) == 0)
+    jp.print_table(["Company", "Status", "Days", "Recruiter email", "Subject", "Action"], rows,
+                   title=f"{to_send} follow-up email(s) ready to send, {len(entries)} listed")
     print(f"\nThe emails: {out}\nJobPilot does not send them: copy each one into your mail program, then fill in Sent On.")
