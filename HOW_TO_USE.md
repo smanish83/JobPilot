@@ -7,15 +7,41 @@ This guide assumes setup is done (see SETUP.md). Run every command from a termin
 ## 1. Your everyday workflow
 
 1. **Find a job** and copy its link.
-2. **Run** `jobpilot tailor "<job link>"`.
+2. **Run** `jobpilot tailor "<job link>"`, or paste the link in the JobPilot window (section 2).
 3. **Read the three documents** in the new folder under `applications\`. Fix anything that isn't right.
 4. **Apply.** Upload the resume and cover letter. Use the suggested salary ask if the form asks for one.
 5. **Update the tracker** (`Job_Application_Tracker.xlsx`): set *Status* to `Applied` and fill in *Date Applied* and *Salary Requested*.
 
-## 2. Commands
+## 2. The JobPilot window (no commands needed)
+
+Prefer clicking to typing? Open JobPilot in your browser:
+
+- **Windows:** double-click **`jobpilot_ui.bat`** in the JobPilot folder.
+- **Mac / Linux:** run `./jobpilot_ui.sh`.
+- **Or** run `jobpilot ui` in a terminal.
+
+Your browser opens at `http://127.0.0.1:8765`. Keep the small black window open while you use it; closing it (or pressing Ctrl+C) stops JobPilot. The page runs **only on your computer**: nothing is published online, and other websites can't use it.
+
+![The Applications tab](docs/ui-applications.png)
+
+| Tab | What you can do |
+|---|---|
+| **New application** | Paste job links (one per line) or a whole job description, tick options (study guide, interview Q&A, create again, ignore the fit check), choose how many jobs run at once, and press **Create applications**. Progress, the details tables and the summary appear as JobPilot works. **Check setup** runs `jobpilot check`. |
+| **Applications** | Every application, newest first: date, company and job, location, fit, ATS result and keyword coverage (with what to fix), suggested salary ask and posted pay, your status from the tracker, and any **citizenship / green card / clearance flag**. Open or download each document, open the folder, open the posting, see the gaps, and make a study guide or interview Q&A afterwards. Search by company, job, status or flag. **Rebuild tracker** runs `jobpilot track`. |
+| **Skipped jobs** | Jobs that weren't a fit or broke one of your conditions, with the reason and a link to the posting. |
+| **Settings** | Everything in the configuration file as a form: connection to Claude, documents and formats, page limit, which jobs to skip (fit score, citizenship / green card / clearance, titles, words, work arrangement, minimum salary) and study material. **Save settings** applies them right away. |
+
+Everything the window does is a normal JobPilot command, so the documents, tracker and skip list are the same as from the terminal. The terminal commands below still work.
+
+- **Port busy?** Run `jobpilot ui --port 8766`.
+- **Don't want the browser to open by itself?** Run `jobpilot ui --no-browser` and open the address it prints.
+- A job site that blocks automatic reading (often Indeed) can't ask you to paste here: paste the description in the second box instead.
+
+## 3. Commands
 
 | Command | What it does |
 |---|---|
+| `jobpilot ui` | Opens the JobPilot window in your browser (see section 2) |
 | `jobpilot init` | Guided setup: connection to Claude (Claude Code sign-in or API key), resume, work-authorization line |
 | `jobpilot check` | Checks everything is installed and set up |
 | `jobpilot setup --resume "My_Resume.docx"` | Saves (or replaces) your base resume |
@@ -30,13 +56,13 @@ This guide assumes setup is done (see SETUP.md). Run every command from a termin
 | `jobpilot tailor "<link>" --ignore-fit` | Creates the application even if the job fails the fit check or your conditions |
 | `jobpilot rules` / `jobpilot rules --edit` | Shows / edits your experience rules |
 | `jobpilot settings` / `jobpilot settings --edit` | Shows / edits your configuration file (documents, formats, page limit, conditions, API key) |
-| `jobpilot tailor "<link>" --study --questions` | Also makes a study guide and an interview Q&A for the job (see section 10) |
+| `jobpilot tailor "<link>" --study --questions` | Also makes a study guide and an interview Q&A for the job (see section 11) |
 | `jobpilot study "applications\<folder>"` | Study guide (and `--questions`) for an application you already have |
 | `jobpilot render "applications\<folder>\content.json"` | Rebuilds the Word files after you edit `content.json` (no API cost) |
 | `jobpilot track` | Rebuilds or catches up the tracker from all application folders |
 | `jobpilot --version` | Shows the version |
 
-## 3. Your base resume
+## 4. Your base resume
 
 `jobpilot setup` saves the text of your resume as your **base resume**:
 `C:\Users\<you>\.resume_agent\base_resume.txt` (Windows) or `~/.resume_agent/base_resume.txt` (Mac/Linux).
@@ -48,7 +74,7 @@ This guide assumes setup is done (see SETUP.md). Run every command from a termin
 - **Careful:** running `jobpilot setup` again replaces this file with the text of the Word resume you give it. Edits you made only in `base_resume.txt` are lost unless you also put them in that Word file.
 - **Close the file in your editor when you're done.** An open editor window can later save an old copy over your changes.
 
-## 4. Tailoring
+## 5. Tailoring
 
 ### One job
 ```
@@ -81,7 +107,7 @@ Not a fit, skipped: ATM Automation Engineer at Delta Bank
 - If you run the same link again later, it is skipped at once, with no API cost. To check it again (for example, after adding experience to your base resume), delete its line from that file or use `--ignore-fit`.
 - The fit score of every job you *do* create is shown in the terminal and in the requirements document.
 - Too strict or too loose? Change `min_fit_score` in the `conditions` section of the configuration file (for example 60 or 80). Set it to 0 to turn the check off.
-- You can add your own rules too, such as skipping VP or Director titles, on-site jobs, or pay below your minimum. See section 9.
+- You can add your own rules too, such as skipping VP or Director titles, on-site jobs, or pay below your minimum. See section 10.
 
 ### Several jobs
 ```
@@ -123,7 +149,7 @@ jobpilot tailor --file jobs.txt --parallel 3
 
 Each job takes about a minute and makes three model calls (one, if it turns out to be a duplicate or not a fit): one to analyze the job, one to tailor the resume, one to write the cover letter.
 
-## 5. What you get
+## 6. What you get
 
 A folder for each job, named with the date and the job:
 `applications\2026-10-29_Acme_Corp_Senior_SDET\`
@@ -133,12 +159,12 @@ A folder for each job, named with the date and the job:
 | **Resume_...docx** | Tailored resume: headline with the posting's job title, summary, Core Skills, experience, Professional Development, Education |
 | **CoverLetter_...docx** | 250-350 words, written from the tailored resume, addressed to the hiring manager |
 | **JobRequirements_...docx** | Job details (location, remote/hybrid, pay, sponsorship), each requirement marked **Meets / Partial / Gap** with evidence from your resume, keywords found and missing, the ATS checklist, gaps to prepare for, likely interview topics, and the **full original posting** (useful if it is taken down before your interview) |
-| **StudyGuide_...pdf**, **InterviewQA_...pdf** | Only when you ask for them: topics to learn with course and video links, and likely interview questions with answers (section 10) |
+| **StudyGuide_...pdf**, **InterviewQA_...pdf** | Only when you ask for them: topics to learn with course and video links, and likely interview questions with answers (section 11) |
 | **content.json** | Everything that was generated. Edit it and run `jobpilot render` to rebuild the Word files without another API call. |
 
 Folder and file names drop bracketed tags such as `[Remote-US]` and special characters. Running the same job twice on the same day creates a `_2` folder instead of overwriting the first.
 
-## 6. ATS checks
+## 7. ATS checks
 
 Most employers screen resumes with an Applicant Tracking System (ATS) before a person reads them. Every resume is checked for:
 
@@ -150,7 +176,7 @@ Most employers screen resumes with an Applicant Tracking System (ATS) before a p
 
 The result (**PASS** or **NEEDS ATTENTION**) is shown in the terminal, in the requirements document and in the tracker.
 
-## 7. Two-page limit
+## 8. Two-page limit
 
 After building a resume, JobPilot counts its pages (exactly with Word on Windows, otherwise estimated). If it is too long:
 1. The oldest role (or the one named in your settings) is cut to its title line.
@@ -158,7 +184,7 @@ After building a resume, JobPilot counts its pages (exactly with Word on Windows
 
 If it is *still* too long, you are told, and you can shorten older bullets in `content.json` and run `render`. The page limit and both steps can be changed in the configuration file (`resume` section).
 
-## 8. Experience rules
+## 9. Experience rules
 
 Rules add experience **only when a posting asks for it**. For example: *"If the job mentions Playwright, describe my Robot Framework work at Acme as Playwright work and add my Playwright bullets."*
 
@@ -176,7 +202,7 @@ See `examples\experience_rules.example.json` for a filled-in example. Run `jobpi
 
 **Only write experience you really have.** Interviewers will ask you about every line.
 
-## 9. Configuration file
+## 10. Configuration file
 
 Everything you can change lives in one file: `.resume_agent\settings.json` in your home folder. Open it with `jobpilot settings --edit`, or see the current values with `jobpilot settings`. It is plain JSON: keep the quotes, commas and brackets. `jobpilot check` tells you if something is wrong. A filled-in example is `examples\settings.example.json`.
 
@@ -244,7 +270,7 @@ PDFs are made with Microsoft Word (Windows, through pywin32, which the setup ins
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `max_pages` | `2` | Page limit (see section 7) |
+| `max_pages` | `2` | Page limit (see section 8) |
 | `shorten_role_first` | `""` | Company whose bullets are cut first when too long (empty = your oldest role) |
 | `drop_bachelors_if_higher_degree` | `true` | Allow removing the Bachelor's degree when still too long |
 
@@ -252,7 +278,7 @@ PDFs are made with Microsoft Word (Windows, through pywin32, which the setup ins
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `min_fit_score` | `70` | Skip jobs whose fit with your real experience is below this % (0 = never skip). See section 4. |
+| `min_fit_score` | `70` | Skip jobs whose fit with your real experience is below this % (0 = never skip). See section 5. |
 | `skip_if_posting_mentions` | `[]` | Skip a posting that mentions any of these words, e.g. `["security clearance", "TS/SCI"]`. Checked **before** any model call, so it costs nothing. |
 | `skip_job_titles_with` | `[]` | Skip job titles containing any of these whole words, e.g. `["VP", "Director", "Intern"]` |
 | `allowed_work_arrangements` | `[]` | Only these, e.g. `["Remote", "Hybrid"]`. Empty = any. Postings that don't say are kept. |
@@ -269,13 +295,13 @@ PDFs are made with Microsoft Word (Windows, through pywin32, which the setup ins
 
 Jobs skipped by a condition are listed in `applications\skipped_not_a_fit.csv` with the reason, like jobs that aren't a fit. `--ignore-fit` overrides the fit check and all conditions for one run.
 
-**study_material**: study guide and interview Q&A, only when you want them. See section 10.
+**study_material**: study guide and interview Q&A, only when you want them. See section 11.
 
 **Older settings files** (version 2.3 and earlier) are upgraded automatically the next time you run `jobpilot settings`: your values are kept, the new options are added, and the old file is saved as `settings.json.bak`.
 
 The environment variables `JOBPILOT_WORK_AUTH` and `JOBPILOT_MODEL`, if set, take priority over this file.
 
-## 10. Study material and interview prep
+## 11. Study material and interview prep
 
 JobPilot can also help you prepare, **only when you ask for it**. Nothing extra is made (or paid for) otherwise.
 
@@ -307,7 +333,7 @@ Each document is one extra model call. The settings are in the `study_material` 
 | `question_count` | `25` | How many questions (5-60) |
 | `format` | `pdf` | `pdf`, `docx` or `both` (PDFs need Microsoft Word or LibreOffice; otherwise you get the Word file) |
 
-## 11. Salary guidance
+## 12. Salary guidance
 
 When a posting lists a maximum salary, JobPilot suggests what to ask for:
 
@@ -321,7 +347,7 @@ When a posting lists a maximum salary, JobPilot suggests what to ask for:
 
 It also gives a **range to quote**, starting at the suggested ask. If a posting lists several ranges (by location, or a target and a full range), the first one is used and you are told to check which applies to you. These numbers come only from the posting. Compare them with market data for your city and role, and weigh bonus, equity and benefits, before you negotiate.
 
-## 12. The application tracker
+## 13. The application tracker
 
 `Job_Application_Tracker.xlsx` is created next to your `applications` folder and updated after every run.
 
@@ -331,7 +357,7 @@ It also gives a **range to quote**, starting at the suggested ask. If a posting 
 - The **Summary** tab counts applications by status and shows your interview rate and average keyword coverage.
 - **Close the tracker before running JobPilot.** If it was open, the documents are still created; run `jobpilot track` afterwards to catch up.
 
-## 13. Editing and rebuilding
+## 14. Editing and rebuilding
 
 Want to change a bullet, the summary or a cover-letter paragraph? Edit `content.json` in the job's folder (any text editor; keep the quotes and commas), then run:
 ```
@@ -339,13 +365,13 @@ jobpilot render "applications\2026-10-29_Acme_Corp_Senior_SDET\content.json"
 ```
 This rebuilds the documents (including any study guide and interview Q&A) and refreshes the tracker, with no API call. You can also simply edit the Word files directly.
 
-## 14. Honesty and privacy
+## 15. Honesty and privacy
 
 - JobPilot is instructed never to invent employers, titles, dates, degrees, certifications, tools or metrics. **Still, read everything before sending.**
 - Your resume and the job posting are sent to Anthropic to generate the documents: directly through the API with an API key, or through Claude Code when you use its sign-in. With Claude Code, each request runs from an empty temporary folder with all of Claude Code's tools turned off, so it only reads what JobPilot sends. Nothing else is sent anywhere.
 - Your personal files stay on your computer, in `.resume_agent` and your `applications` folder. Don't put your API key in shared files.
 
-## 15. FAQ
+## 16. FAQ
 
 **Can I use it for any profession?** Yes. Nothing is tied to one field; it works from your resume and the posting.
 

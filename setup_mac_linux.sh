@@ -24,5 +24,7 @@ echo "[3/3] Guided setup"
 echo
 .venv/bin/python jobpilot.py init
 echo
-echo "Setup finished. From this folder run, for example:"
+chmod +x jobpilot_ui.sh
+echo "Setup finished. To use JobPilot in your browser, run ./jobpilot_ui.sh"
+echo "Or, from this folder, run for example:"
 echo "   ./jobpilot tailor \"https://www.linkedin.com/jobs/view/1234567890/\""

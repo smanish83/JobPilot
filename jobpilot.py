@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.7.0"
+__version__ = "2.8.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -3709,6 +3709,13 @@ def cmd_study(args):
             print(f"  {file}")
 
 
+def cmd_ui(args):
+    """The browser window: everything JobPilot does, without typing commands."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import jobpilot_ui
+    jobpilot_ui.serve(port=args.port, open_browser=not args.no_browser)
+
+
 def cmd_render(args):
     path = Path(args.json)
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -3769,6 +3776,11 @@ def main():
 
     p_check = sub.add_parser("check", help="Check that everything is installed and set up")
     p_check.set_defaults(func=cmd_check)
+
+    p_ui = sub.add_parser("ui", help="Open the JobPilot window in your browser (runs on this computer only)")
+    p_ui.add_argument("--port", type=int, default=8765, help="Port for the local page (default 8765)")
+    p_ui.add_argument("--no-browser", action="store_true", help="Don't open the browser automatically")
+    p_ui.set_defaults(func=cmd_ui)
 
     p_render = sub.add_parser("render", help="Rebuild the Word files from an edited content.json")
     p_render.add_argument("json")

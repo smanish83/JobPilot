@@ -36,7 +36,8 @@ echo [3/3] Guided setup
 echo.
 ".venv\Scripts\python.exe" jobpilot.py init
 echo.
-echo Setup finished. Open a terminal in this folder and run, for example:
+echo Setup finished. To use JobPilot in your browser, double-click jobpilot_ui.bat.
+echo Or open a terminal in this folder and run, for example:
 echo    jobpilot tailor "https://www.linkedin.com/jobs/view/1234567890/"
 echo (In PowerShell type .\jobpilot instead of jobpilot.)
 pause

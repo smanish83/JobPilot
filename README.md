@@ -15,6 +15,8 @@ Give JobPilot a job link (LinkedIn, Indeed or a company careers page) or a saved
 
 Every application is also added to **`Job_Application_Tracker.xlsx`**, where you track status, follow-ups, contacts and the salary you asked for.
 
+![JobPilot in the browser](docs/ui-applications.png)
+
 ## What it does for you
 
 - **Tailors honestly.** It reorders, rephrases and emphasizes your real experience to match the posting. It is told never to invent employers, titles, dates, tools or numbers. Anything the job wants that you do not have is listed as a gap to prepare for, not added to your resume.
@@ -28,6 +30,7 @@ Every application is also added to **`Job_Application_Tracker.xlsx`**, where you
 - **Study material, when you ask.** For any job: a study guide with the topics to learn (gaps first), hands-on exercises and links to the official docs and to courses and videos on YouTube, Pluralsight, LinkedIn Learning, Coursera and Udemy, plus an optional PDF of likely interview questions with answers based on your resume.
 - **Citizenship and clearance check.** Postings that require U.S. citizenship, a green card or a security clearance can be skipped before anything is written (often before any model call), and any posting that mentions them is flagged in the terminal, the requirements document and the tracker.
 - **Configurable.** One configuration file decides whether you get a cover letter, Word or PDF (or both) for each document, the page limit, which jobs to skip (titles such as VP, on-site jobs, pay below your minimum, words like "security clearance"), whether you want study material and, optionally, your API key.
+- **A window, if you prefer clicking.** `jobpilot ui` (or double-click `jobpilot_ui.bat`) opens JobPilot in your browser: create applications from links or a pasted description, browse every application with its fit, ATS result, salary ask and flags, open the documents, review skipped jobs, make study material and edit your settings. It runs only on your computer.
 - **Several jobs at once.** Pass several links, or a file of links, and run them one after another or in parallel.
 
 ## Quick start
@@ -42,7 +45,7 @@ Every application is also added to **`Job_Application_Tracker.xlsx`**, where you
    - Mac / Linux: open a terminal in this folder and run **`./setup_mac_linux.sh`**
 
    The guided setup finds your Claude Code sign-in or asks for an API key, then your current resume and an optional work-authorization line, then checks that everything is ready. No resume handy? Type `sample` to try JobPilot with the included sample resume first.
-5. **Tailor your first application.** Open a terminal in this folder and run:
+5. **Tailor your first application.** Double-click **`jobpilot_ui.bat`** (Mac/Linux: `./jobpilot_ui.sh`) to use JobPilot in your browser, or open a terminal in this folder and run:
    ```
    jobpilot tailor "https://www.linkedin.com/jobs/view/1234567890/"
    ```
@@ -62,10 +65,13 @@ JobPilot/
 ├── setup_mac_linux.sh        setup for macOS / Linux
 ├── jobpilot.bat / jobpilot   launchers (Windows / Mac-Linux)
 ├── jobpilot.py               the tool itself
+├── jobpilot_ui.py            the browser window (jobpilot ui)
+├── jobpilot_ui.bat / .sh     double-click to open the window
 ├── requirements.txt          Python libraries it needs
 ├── requirements-dev.txt      extra library for running the tests (pytest)
 ├── tests/                    automated tests (no API key or internet needed)
 ├── pyproject.toml            for installing with pip instead (optional)
+├── docs/                     screenshots
 ├── examples/                 a sample resume, a sample job, a jobs list, sample experience rules and a sample configuration
 ├── CHANGELOG.md              what changed in each version
 └── LICENSE                   MIT License

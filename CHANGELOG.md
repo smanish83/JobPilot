@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.8.0 (2026-11-29)
+
+- **The JobPilot window.** `jobpilot ui` (or double-click `jobpilot_ui.bat` / run `./jobpilot_ui.sh`) opens JobPilot in your browser, with four tabs:
+  - **New application:** links or a pasted description, options, live progress.
+  - **Applications:** fit, ATS, salary ask, tracker status and citizenship / green card / clearance flags, with open, download, study guide and Q&A buttons, and search.
+  - **Skipped jobs.**
+  - **Settings:** the whole configuration as a form.
+- It runs only on your computer: the server listens on 127.0.0.1, accepts only localhost host names, and every API call needs a random key built into the page. It runs the normal `jobpilot` commands, needs no extra libraries and works on Windows, macOS and Linux.
+- 16 new tests.
+
 ## 2.7.0 (2026-11-29)
 
 - **Citizenship, green card and security clearance check.** New condition `skip_if_requires` (any of `citizenship`, `green_card`, `security_clearance`): postings that require them are skipped. Clear wording ("must be a U.S. citizen", "citizens or green card holders only", "active Secret clearance required", "TS/SCI") is caught before any model call; other wording is judged by the job analysis (Required / Preferred / Not mentioned). Eligibility lists that include visa or EAD holders, and plain "no sponsorship" lines, are not treated as requirements.
