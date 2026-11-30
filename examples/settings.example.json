@@ -7,7 +7,10 @@
     "requirements_document": true,
     "resume_format": "both",
     "cover_letter_format": "pdf",
-    "requirements_format": "docx"
+    "requirements_format": "docx",
+    "resume_file_name": "{name}_Resume",
+    "cover_letter_file_name": "{name}_Cover_Letter",
+    "name_in_file_names": ""
   },
   "resume": {
     "max_pages": 2,

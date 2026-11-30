@@ -81,7 +81,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.11.0"
+__version__ = "2.12.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -97,6 +97,10 @@ DEFAULT_SETTINGS = {
         "resume_format": "docx",         # docx, pdf or both
         "cover_letter_format": "docx",
         "requirements_format": "docx",
+        # File names (without .docx/.pdf). You can use {name} {first} {last} {company} {title} {date}.
+        "resume_file_name": "Resume_{company}_{title}",        # e.g. "{name}_Resume" -> Jane_Doe_Resume.docx
+        "cover_letter_file_name": "CoverLetter_{company}_{title}",  # e.g. "{name}_Cover_Letter"
+        "name_in_file_names": "",        # what {name} stands for; "" = your name as written on your resume
     },
     "resume": {
         "max_pages": 2,                  # longer resumes are trimmed automatically
@@ -1662,14 +1666,41 @@ def build_interview_qa(data: dict, path: Path):
     doc.save(path)
 
 
-def write_study_documents(data: dict, folder: Path, job_name: str) -> list[Path]:
+DOC_NAME_DEFAULTS = {"resume": "Resume_{company}_{title}", "cover_letter": "CoverLetter_{company}_{title}",
+                     "requirements": "JobRequirements_{company}_{title}", "study": "StudyGuide_{company}_{title}",
+                     "questions": "InterviewQA_{company}_{title}"}
+
+
+def doc_stems(data: dict) -> dict:
+    """File names (without extension) for this application's documents. The resume and cover letter names come
+    from documents.resume_file_name / cover_letter_file_name; the documents you keep for yourself are fixed."""
+    person = slug(str(cfg("documents.name_in_file_names") or "").strip() or data.get("name", "")) or "Resume"
+    parts = person.split("_")
+    values = {"name": person, "first": parts[0], "last": parts[-1], "company": slug(data.get("company", "")),
+              "title": slug(data.get("job_title", "")), "date": applied_date(data).isoformat()}
+    stems = {}
+    for kind, default in DOC_NAME_DEFAULTS.items():
+        pattern = str(cfg(f"documents.{kind}_file_name") or default) if kind in ("resume", "cover_letter") else default
+        try:
+            stem = pattern.format(**values)
+        except (KeyError, IndexError, ValueError):
+            stem = default.format(**values)  # an unknown {placeholder}: use the standard name
+        stem = re.sub(r'[\\/:*?"<>|]+', "_", re.sub(r"\.(docx|pdf)$", "", stem.strip(), flags=re.I)).strip(" ._")
+        stems[kind] = stem or default.format(**values)
+    if stems["resume"].lower() == stems["cover_letter"].lower():
+        stems["cover_letter"] += "_Cover_Letter"
+    return stems
+
+
+def write_study_documents(data: dict, folder: Path, job_name: str = "") -> list[Path]:
+    stems = doc_stems(data)
     made = []
     if data.get("study", {}).get("topics"):
-        build_study_guide(data, folder / f"StudyGuide_{job_name}.docx")
-        made.append(folder / f"StudyGuide_{job_name}.docx")
+        build_study_guide(data, folder / f"{stems['study']}.docx")
+        made.append(folder / f"{stems['study']}.docx")
     if data.get("interview_qa", {}).get("questions"):
-        build_interview_qa(data, folder / f"InterviewQA_{job_name}.docx")
-        made.append(folder / f"InterviewQA_{job_name}.docx")
+        build_interview_qa(data, folder / f"{stems['questions']}.docx")
+        made.append(folder / f"{stems['questions']}.docx")
     return made
 
 
@@ -1884,12 +1915,12 @@ def convert_to_pdf(path: Path) -> Path | None:
     return _pdf_with_word(path) or _pdf_with_libreoffice(path)
 
 
-def export_formats(folder: Path, job_name: str):
+def export_formats(folder: Path, stems: dict):
     """Make PDF copies (or PDF only) of the documents as the configuration asks."""
-    for kind, prefix in (("resume", "Resume"), ("cover_letter", "CoverLetter"), ("requirements", "JobRequirements"),
-                         ("study", "StudyGuide"), ("study", "InterviewQA")):
+    for kind, key in (("resume", "resume"), ("cover_letter", "cover_letter"), ("requirements", "requirements"),
+                      ("study", "study"), ("study", "questions")):
         fmt = doc_format(kind)
-        docx = folder / f"{prefix}_{job_name}.docx"
+        docx = folder / f"{stems[key]}.docx"
         if fmt == "docx" or not docx.exists():
             continue
         pdf = convert_to_pdf(docx)
@@ -1906,26 +1937,32 @@ def write_application(data: dict, folder: Path | None = None) -> Path:
     data["ats"] = ats_check(data)
     data["salary"] = salary_suggestion(data)
     data.setdefault("applied_date", date.today().isoformat())
-    job_name = f"{slug(data['company'])}_{slug(data['job_title'])}"
+    old_files = data.get("files") or {}
+    stems = doc_stems(data)
+    data["files"] = stems
     folder = folder or new_folder_for(data)
+    for kind, old in old_files.items():  # rebuilt under a new name: remove the copies with the old name
+        if old and old != stems.get(kind):
+            for ext in (".docx", ".pdf"):
+                (folder / f"{old}{ext}").unlink(missing_ok=True)
     folder.mkdir(parents=True, exist_ok=True)
 
     # Save the content first, so nothing generated is lost if a Word file fails to build.
     content_path = folder / "content.json"
     content_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     try:
-        build_resume(data, folder / f"Resume_{job_name}.docx")
-        trims = fit_resume_to_two_pages(data, folder / f"Resume_{job_name}.docx")
+        build_resume(data, folder / f"{stems['resume']}.docx")
+        trims = fit_resume_to_two_pages(data, folder / f"{stems['resume']}.docx")
         if trims:
             data["resume_trims"] = sorted(set(data.get("resume_trims", []) + trims))
             data["ats"] = ats_check(data)  # re-score the trimmed resume
             content_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         if cfg("documents.cover_letter", True) and data.get("cover_letter", {}).get("paragraphs"):
-            build_cover_letter(data, folder / f"CoverLetter_{job_name}.docx")
+            build_cover_letter(data, folder / f"{stems['cover_letter']}.docx")
         if cfg("documents.requirements_document", True):
-            build_requirements(data, folder / f"JobRequirements_{job_name}.docx")
-        write_study_documents(data, folder, job_name)
-        export_formats(folder, job_name)
+            build_requirements(data, folder / f"{stems['requirements']}.docx")
+        write_study_documents(data, folder)
+        export_formats(folder, stems)
     except Exception:
         print(f"\nBuilding the Word files failed. The generated content is saved in:\n  {content_path}\n"
               f'After fixing the problem, rebuild without a new API call:\n  jobpilot render "{content_path}"\n')
@@ -2191,9 +2228,10 @@ def _tracker_values(data: dict, folder: Path) -> dict:
     met = sum(1 for i in items if i.get("match") == "Meets")
     ats = data.get("ats") or {}
     sal = data.get("salary") if "salary" in data else salary_suggestion(data)
-    job_name = f"{slug(data['company'])}_{slug(data['job_title'])}"
-    resume = next(iter(sorted(folder.glob("Resume_*.docx")) + sorted(folder.glob("Resume_*.pdf"))),
-                  folder / f"Resume_{job_name}.docx")
+    stem = (data.get("files") or {}).get("resume") or doc_stems(data)["resume"]
+    resume = next((p for p in (folder / f"{stem}.docx", folder / f"{stem}.pdf") if p.exists()),
+                  next(iter(sorted(folder.glob("Resume_*.docx")) + sorted(folder.glob("Resume_*.pdf"))),
+                       folder / f"{stem}.docx"))
     return {
         "Applied Date": applied_date(data),
         "Company": data.get("company", ""), "Job Title": data.get("job_title", ""),
@@ -2685,6 +2723,9 @@ SETTING_HELP = {
     "documents.resume_format": "docx, pdf or both",
     "documents.cover_letter_format": "docx, pdf or both",
     "documents.requirements_format": "docx, pdf or both",
+    "documents.resume_file_name": "Resume file name; you can use {name} {first} {last} {company} {title} {date}",
+    "documents.cover_letter_file_name": "Cover letter file name, same placeholders",
+    "documents.name_in_file_names": 'What {name} stands for ("" = your name from your resume)',
     "resume.max_pages": "Page limit for resumes",
     "resume.shorten_role_first": 'Role to shorten first when too long ("" = oldest role)',
     "resume.drop_bachelors_if_higher_degree": "Drop the Bachelor's when a higher degree is listed and still too long",
@@ -3757,9 +3798,8 @@ def cmd_study(args):
     print(f"Making study material for {data.get('job_title')} at {data.get('company')}...")
     data.update(generate_study(data, guide, questions))
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    job_name = f"{slug(data['company'])}_{slug(data['job_title'])}"
-    made = write_study_documents(data, path.parent, job_name)
-    export_formats(path.parent, job_name)
+    made = write_study_documents(data, path.parent)
+    export_formats(path.parent, doc_stems(data))
     for doc in made:
         for file in sorted(path.parent.glob(doc.stem + ".*")):
             print(f"  {file}")

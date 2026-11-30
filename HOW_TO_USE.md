@@ -264,6 +264,11 @@ Example work-authorization line: `U.S. Work Authorized | No Visa Sponsorship Nee
 | `resume_format` | `docx` | `docx`, `pdf` or `both` |
 | `cover_letter_format` | `docx` | `docx`, `pdf` or `both` |
 | `requirements_format` | `docx` | `docx`, `pdf` or `both` |
+| `resume_file_name` | `Resume_{company}_{title}` | The resume's file name, without `.docx`. For example `{name}_Resume` gives `Jane_Doe_Resume.docx`. |
+| `cover_letter_file_name` | `CoverLetter_{company}_{title}` | The cover letter's file name, e.g. `{name}_Cover_Letter` |
+| `name_in_file_names` | `""` | What `{name}` stands for. Empty = your name as written on your resume. |
+
+In file names you can use `{name}`, `{first}`, `{last}`, `{company}`, `{title}` and `{date}`. Each application has its own folder, so the same file name in every folder is fine. A name such as `Jane_Doe_Resume.docx` is what most recruiters expect to receive. The JobRequirements, study guide and interview Q&A files are for you only and keep their standard names. To rename the files of an application you already made, run `jobpilot render` on its `content.json`.
 
 PDFs are made with Microsoft Word (Windows, through pywin32, which the setup installs) or LibreOffice (free, any system). If neither is available, the Word file is kept and you are told. For online applications, **.docx is the safest format for ATS**; `both` gives you a PDF to email as well.
 

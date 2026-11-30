@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.0 (2026-11-30)
+
+- **Your own file names.** `documents.resume_file_name` and `cover_letter_file_name` set the names of the two files you send, with `{name}`, `{first}`, `{last}`, `{company}`, `{title}` and `{date}`; for example `{name}_Resume` gives `Jane_Doe_Resume.docx`. `name_in_file_names` sets what `{name}` stands for. PDF copies, the tracker link and the window follow the new names, and `render` renames an older application's files.
+
 ## 2.11.0 (2026-11-29)
 
 - **Jobs are matched to your resume before they are listed.** The search now runs the job analysis on every new, open posting and adds it to `Job_Search_Results.xlsx` only if it passes your conditions and the minimum fit score; the fit % and reason are shown. Postings that don't match go to `skipped_not_a_fit.csv` and are not matched again. The analysis is reused when the application is created, so nothing is analyzed twice.

@@ -68,6 +68,9 @@ def list_applications() -> list[dict]:
         sal = d.get("salary")
         req = d.get("job_requirements") or {}
         files = sorted(p.name for p in folder.iterdir() if p.suffix.lower() in (".docx", ".pdf"))
+        labels = {"resume": "Resume", "cover_letter": "Cover letter", "requirements": "Requirements",
+                  "study": "Study guide", "questions": "Interview Q&A"}
+        kinds = {stem: labels[kind] for kind, stem in (d.get("files") or {}).items() if kind in labels}
         apps.append({
             "folder": folder.name,
             "date": d.get("applied_date", ""),
@@ -89,6 +92,7 @@ def list_applications() -> list[dict]:
             "has_study": bool((d.get("study") or {}).get("topics")),
             "has_questions": bool((d.get("interview_qa") or {}).get("questions")),
             "files": files,
+            "file_kinds": {f: kinds[f.rsplit(".", 1)[0]] for f in files if f.rsplit(".", 1)[0] in kinds},
         })
     return apps
 
@@ -583,6 +587,12 @@ legend { font-weight: 700; padding: 0 6px; }
           </div>
           <label>Resume format</label><select data-path="documents.resume_format"><option>docx</option><option>pdf</option><option>both</option></select>
           <label>Cover letter format</label><select data-path="documents.cover_letter_format"><option>docx</option><option>pdf</option><option>both</option></select>
+          <label>Resume file name <span class="hint">e.g. {name}_Resume; also {first} {last} {company} {title} {date}</span></label>
+          <input type="text" data-path="documents.resume_file_name">
+          <label>Cover letter file name</label>
+          <input type="text" data-path="documents.cover_letter_file_name">
+          <label>Name used in file names <span class="hint">what {name} stands for; empty = the name on your resume</span></label>
+          <input type="text" data-path="documents.name_in_file_names">
           <label>Requirements format</label><select data-path="documents.requirements_format"><option>docx</option><option>pdf</option><option>both</option></select>
           <label>Resume page limit</label><input type="number" min="1" max="4" data-path="resume.max_pages" data-type="number">
         </fieldset>
@@ -763,8 +773,9 @@ function renderApps() {
     const docs = el("td", { class: "docs" });
     for (const f of a.files) {
       const kind = { Resume: "Resume", CoverLetter: "Cover letter", JobRequirements: "Requirements",
-        StudyGuide: "Study guide", InterviewQA: "Interview Q&A" }[f.split("_")[0]] || f.split("_")[0];
-      const label = `${kind} (${f.split(".").pop()})`;
+        StudyGuide: "Study guide", InterviewQA: "Interview Q&A" }[f.split("_")[0]] || f.replace(/\.\w+$/, "");
+      const named = (a.file_kinds || {})[f];
+      const label = `${named || kind} (${f.split(".").pop()})`;
       docs.append(el("div", {}, el("button", { class: "link", title: "Open " + f, onclick: () => openFile(a.folder, f) }, label),
         el("a", { href: `/files/${encodeURIComponent(a.folder)}/${encodeURIComponent(f)}?key=${KEY}`, class: "save",
           title: "Download " + f }, "download")));
