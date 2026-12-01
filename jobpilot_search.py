@@ -18,6 +18,7 @@ What one run does:
 from __future__ import annotations
 
 import json
+import random
 import re
 import subprocess
 import sys
@@ -55,10 +56,66 @@ def http_get(url: str, as_json: bool = True, timeout: int = 30):
     return response.json() if as_json else response.text
 
 
+_linkedin_last = [0.0]  # when LinkedIn was last asked for a page
+
+
+def linkedin_pause(cfg: dict | None = None):
+    """Keeps a gap (job_search.linkedin_delay_seconds, plus a little) between two LinkedIn requests."""
+    delay = max(0.0, float((cfg or settings()).get("linkedin_delay_seconds", 4) or 0))
+    wait = _linkedin_last[0] + delay + random.uniform(0, delay / 2) - time.monotonic()
+    if wait > 0 and _linkedin_last[0]:
+        time.sleep(wait)
+    _linkedin_last[0] = time.monotonic()
+
+
+def rate_limited(err: Exception) -> bool:
+    """True for 'Too Many Requests' (429) and LinkedIn's own 999."""
+    status = getattr(getattr(err, "response", None), "status_code", None)
+    return status in (429, 999) or bool(re.search(r"\b(429|999)\b|too many requests", str(err), re.I))
+
+
+def retry_wait(err: Exception, attempt: int) -> int:
+    """Seconds to wait before trying again: what the site asks for (Retry-After), else 20, 40, 80... up to 2 minutes."""
+    headers = getattr(getattr(err, "response", None), "headers", None) or {}
+    asked = str(headers.get("Retry-After") or "").strip()
+    return min(int(asked), 120) if asked.isdigit() and int(asked) > 0 else min(20 * 2 ** attempt, 120)
+
+
+def linkedin_get(url: str, cfg: dict) -> str:
+    """One LinkedIn search page, paced, and tried again after a wait when LinkedIn answers 429."""
+    retries = max(0, int(cfg.get("linkedin_retries", 3) or 0))
+    for attempt in range(retries + 1):
+        linkedin_pause(cfg)
+        try:
+            return http_get(url, as_json=False)
+        except Exception as err:
+            if not rate_limited(err) or attempt == retries:
+                raise
+            wait = retry_wait(err, attempt)
+            print(f"  linkedin        asked to slow down (429); waiting {wait} seconds, then trying again "
+                  f"({attempt + 1} of {retries})...", flush=True)
+            time.sleep(wait)
+    return ""
+
+
+def http_post(url: str, body: dict, timeout: int = 30):
+    """One POST request with a JSON body. Tests replace this function too."""
+    import requests
+    response = requests.post(url, json=body, headers=jp.HEADERS, timeout=timeout)
+    response.raise_for_status()
+    return response.json()
+
+
 def parse_date(value) -> date | None:
-    """A posting date from the many shapes job sites use (ISO text, epoch seconds or milliseconds)."""
+    """A posting date from the many shapes job sites use (ISO text, RSS dates, epoch seconds or milliseconds)."""
     if value in (None, ""):
         return None
+    if isinstance(value, str) and re.match(r"\s*[A-Za-z]{3},", value):  # RSS: "Tue, 01 Dec 2026 15:44:24 +0000"
+        try:
+            from email.utils import parsedate_to_datetime
+            return parsedate_to_datetime(value.strip()).date()
+        except (TypeError, ValueError):
+            return None
     try:
         if isinstance(value, (int, float)) or str(value).strip().isdigit():
             number = float(value)
@@ -108,7 +165,19 @@ def from_linkedin(cfg: dict) -> list[dict]:
             for start in (0, 25):
                 url = ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
                        f"?keywords={quote_plus(title)}&location={quote_plus(place)}&f_TPR=r{seconds}&start={start}{extra}")
-                cards = BeautifulSoup(http_get(url, as_json=False), "html.parser").select("li")
+                try:
+                    page = linkedin_get(url, cfg)
+                except Exception as err:
+                    if not rate_limited(err):
+                        raise
+                    if not found:
+                        raise LookupError("is limiting searches from your connection right now (429 Too Many Requests). "
+                                          "The other sites were searched; LinkedIn is tried again by the next search.")
+                    cfg.setdefault("_notes", {})["linkedin"] = (
+                        "LinkedIn started limiting requests (429), so its search stopped early with the postings "
+                        "found so far. The next search picks up the rest.")
+                    return found
+                cards = BeautifulSoup(page, "html.parser").select("li")
                 for card in cards:
                     link = card.select_one("a.base-card__full-link, a[href*='/jobs/view/']")
                     name = card.select_one(".base-search-card__title")
@@ -124,7 +193,6 @@ def from_linkedin(cfg: dict) -> list[dict]:
                                      where.get_text(" ", strip=True) if where else "", kind=kind))
                 if len(cards) < 25:
                     break
-                time.sleep(1)  # be polite to the site
     return found
 
 
@@ -151,8 +219,8 @@ def from_remoteok(cfg: dict) -> list[dict]:
 
 def from_jobicy(cfg: dict) -> list[dict]:
     found = []
-    for tag in ("qa", "sdet", "test automation"):
-        data = http_get(f"https://jobicy.com/api/v2/remote-jobs?count=50&tag={quote_plus(tag)}")
+    for tag in ("sdet", "quality assurance", "test automation"):  # Jobicy needs 3 letters or more, so not "qa"
+        data = http_get(f"https://jobicy.com/api/v2/remote-jobs?count=50&geo=usa&tag={quote_plus(tag)}")
         for j in data.get("jobs", []):
             found.append(job("Jobicy", j.get("jobTitle"), j.get("companyName"), j.get("url"),
                              parse_date(j.get("pubDate")), j.get("jobGeo") or "Remote",
@@ -161,26 +229,104 @@ def from_jobicy(cfg: dict) -> list[dict]:
 
 
 def from_himalayas(cfg: dict) -> list[dict]:
+    """Himalayas' search (20 per page, newest first), one search per job title, for jobs open to the U.S."""
     found = []
-    data = http_get("https://himalayas.app/jobs/api?limit=100")
-    for j in data.get("jobs", []):
-        places = j.get("locationRestrictions") or []
-        found.append(job("Himalayas", j.get("title"), j.get("companyName"),
-                         j.get("applicationLink") or j.get("guid"), parse_date(j.get("pubDate")),
-                         ", ".join(map(str, places)) if isinstance(places, list) else str(places) or "Remote",
-                         text_of(j.get("description") or j.get("excerpt"))))
+    for title in cfg["titles"]:
+        for page in (1, 2):
+            data = http_get("https://himalayas.app/jobs/api/search"
+                            f"?q={quote_plus(title)}&country=US&sort=recent&page={page}")
+            jobs = data.get("jobs", [])
+            for j in jobs:
+                places = j.get("locationRestrictions") or []
+                pay = (f"${j['minSalary']:,.0f} - ${j['maxSalary']:,.0f}"
+                       if j.get("minSalary") and j.get("maxSalary") and str(j.get("currency") or "USD").upper() == "USD" else "")
+                found.append(job("Himalayas", j.get("title"), j.get("companyName"),
+                                 j.get("guid") or j.get("applicationLink"), parse_date(j.get("pubDate")),
+                                 ", ".join(map(str, places)) if isinstance(places, list) else str(places) or "Remote",
+                                 text_of(j.get("description") or j.get("excerpt")), pay))
+            if len(jobs) < 20:
+                break
+            time.sleep(1)
     return found
 
 
 def from_themuse(cfg: dict) -> list[dict]:
+    raise LookupError("no longer available: The Muse closed its public job feed (its address answers 404). "
+                      "Remove \"themuse\" from job_search.sources.")
+
+
+WWR_FEEDS = ("remote-devops-sysadmin-jobs", "all-other-remote-jobs", "remote-programming-jobs",
+             "remote-full-stack-programming-jobs", "remote-back-end-programming-jobs")  # QA jobs sit mostly in the first two
+
+
+def from_weworkremotely(cfg: dict) -> list[dict]:
+    """We Work Remotely's public RSS feeds. Titles come as "Company: Job title"."""
+    import xml.etree.ElementTree as ET
     found = []
-    for page in (1, 2, 3):
-        data = http_get(f"https://www.themuse.com/api/public/jobs?page={page}&category=Software%20Engineering")
-        for j in data.get("results", []):
-            found.append(job("The Muse", j.get("name"), (j.get("company") or {}).get("name"),
-                             (j.get("refs") or {}).get("landing_page"), parse_date(j.get("publication_date")),
-                             ", ".join(l.get("name", "") for l in j.get("locations") or []),
-                             text_of(j.get("contents"))))
+    for feed in WWR_FEEDS:
+        root = ET.fromstring(http_get(f"https://weworkremotely.com/categories/{feed}.rss", as_json=False).encode("utf-8"))
+        for item in root.iter("item"):
+            get = lambda tag: (item.findtext(tag) or "").strip()
+            company, _, title = get("title").partition(": ")
+            if not title:
+                company, title = "", get("title")
+            found.append(job("We Work Remotely", title, company, get("link") or get("guid"), parse_date(get("pubDate")),
+                             get("region") or "Remote", text_of(get("description"))))
+    return found
+
+
+def from_workingnomads(cfg: dict) -> list[dict]:
+    data = http_get("https://www.workingnomads.com/api/exposed_jobs/")
+    return [job("Working Nomads", j.get("title"), j.get("company_name"), j.get("url"), parse_date(j.get("pub_date")),
+                j.get("location") or "Remote", text_of(j.get("description")))
+            for j in (data if isinstance(data, list) else [])]
+
+
+def from_4dayweek(cfg: dict) -> list[dict]:
+    """4dayweek.io: jobs at companies with shorter weeks or flexible schedules; on-site, hybrid and remote."""
+    found = []
+    for title in cfg["titles"]:
+        data = http_get("https://4dayweek.io/api/v2/jobs"
+                        f"?q={quote_plus(title)}&country=United%20States&posted_after={int(cfg['max_age_days'])}&limit=100")
+        for j in data.get("data", []):
+            spots = [l for l in j.get("locations") or [] if str(l.get("country") or "") in ("United States", "")]
+            near = next((l for l in spots if l.get("city")), None)
+            remote = j.get("work_arrangement") == "remote" or any(l.get("work_arrangement") == "remote" for l in spots)
+            where = ", ".join(x for x in ((near or {}).get("city"), (near or {}).get("state")) if x)
+            where = (f"Remote ({where})" if where else "Remote (United States)") if remote else where or "United States"
+            low, high = j.get("salary_min"), j.get("salary_max")
+            pay = (f"${low / 100:,.0f} - ${high / 100:,.0f}"
+                   if low and high and str(j.get("salary_currency") or "USD").upper() == "USD"
+                   and str(j.get("salary_period") or "year").lower().startswith(("y", "annual")) else "")
+            found.append(job("4 Day Week", j.get("title"), (j.get("company") or {}).get("name"), j.get("url"),
+                             parse_date(j.get("posted_at")), where, str(j.get("description") or ""), pay,
+                             kind="remote" if remote else ""))
+        time.sleep(1.2)  # the site allows one request a second
+    return found
+
+
+def from_jooble(cfg: dict) -> list[dict]:
+    """Jooble collects postings from many job boards and company sites (free key from jooble.org/api/about)."""
+    key = str(cfg.get("jooble_api_key") or "").strip()
+    if not key:
+        raise LookupError("not set up: add your free jooble_api_key (jooble.org/api/about)")
+    area = local_area(cfg)
+    if area:
+        km = min((0, 4, 8, 16, 26, 40, 80), key=lambda r: abs(r - float(area.get("radius_miles") or 25) * 1.609))
+        searches = [(str(area["center"]), str(km), "local")] + ([("Remote", "", "remote")] if cfg["include_remote"] else [])
+    else:
+        searches = [("Remote" if cfg["remote_only"] else place, "", "remote" if cfg["remote_only"] else "")
+                    for place in cfg["locations"] or ["United States"]]
+    found = []
+    for title in cfg["titles"]:
+        for place, radius, kind in searches:
+            body = {"keywords": title, "location": place, "page": "1", "ResultOnPage": "50"}
+            if radius:
+                body["radius"] = radius
+            data = http_post(f"https://jooble.org/api/{key}", body)
+            for j in data.get("jobs", []):
+                found.append(job("Jooble", j.get("title"), j.get("company"), j.get("link"), parse_date(j.get("updated")),
+                                 j.get("location"), text_of(j.get("snippet")), str(j.get("salary") or ""), kind=kind))
     return found
 
 
@@ -244,9 +390,45 @@ def from_ashby(cfg: dict) -> list[dict]:
 
 
 SOURCES = {"linkedin": from_linkedin, "remotive": from_remotive, "remoteok": from_remoteok, "jobicy": from_jobicy,
-           "himalayas": from_himalayas, "themuse": from_themuse, "adzuna": from_adzuna,
+           "himalayas": from_himalayas, "weworkremotely": from_weworkremotely, "workingnomads": from_workingnomads,
+           "4dayweek": from_4dayweek, "themuse": from_themuse, "adzuna": from_adzuna, "jooble": from_jooble,
            "greenhouse": from_greenhouse, "lever": from_lever, "ashby": from_ashby}
-REMOTE_BOARDS = {"Remotive", "Remote OK", "Jobicy", "Himalayas"}
+REMOTE_BOARDS = {"Remotive", "Remote OK", "Jobicy", "Himalayas", "We Work Remotely", "Working Nomads"}
+REMOTE_ONLY_SITES = ("remotive", "remoteok", "jobicy", "himalayas", "weworkremotely", "workingnomads")
+FIRST_SOURCES = ["linkedin", "remotive", "remoteok", "jobicy", "himalayas", "themuse", "adzuna",
+                 "greenhouse", "lever", "ashby"]  # the list before version 2.16: later sites are added for you once
+RETIRED_SOURCES = {"themuse": "The Muse closed its public job feed"}
+
+
+def sync_sources(cfg: dict) -> bool:
+    """Keeps your own job_search.sources list current: adds sites JobPilot has learned since you last searched
+    (once; a site you remove afterwards stays removed) and takes out sites that no longer exist. True if changed."""
+    mine = [str(s).lower() for s in cfg["sources"]]
+    memo = search_dir() / "known_sources.json"
+    try:
+        known = set(json.loads(memo.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        known = set(FIRST_SOURCES)
+    added = [s for s in DEFAULTS["sources"] if s not in known and s not in mine]
+    gone = [s for s in mine if s in RETIRED_SOURCES]
+    memo.write_text(json.dumps(sorted(known | set(DEFAULTS["sources"]))), encoding="utf-8")
+    if not added and not gone:
+        return False
+    keys = [s for s in mine if s not in RETIRED_SOURCES]
+    spot = next((i for i, s in enumerate(keys) if s in ("adzuna", "jooble", "greenhouse", "lever", "ashby")), len(keys))
+    cfg["sources"] = keys[:spot] + added + keys[spot:]
+    for s in gone:
+        print(f"  {s} was removed from your sites: {RETIRED_SOURCES[s]}.")
+    if added:
+        print(f"  New sites added to your search: {', '.join(added)}.")
+    try:
+        raw = jp.read_settings_file()
+        if isinstance((raw.get("job_search") or {}).get("sources"), list):  # only a list you wrote yourself needs updating
+            raw["job_search"]["sources"] = cfg["sources"]
+            jp.SETTINGS_FILE.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+    return True
 COMPANY_SITES = {"Greenhouse", "Lever", "Ashby"}
 
 
@@ -261,7 +443,7 @@ def collect(cfg: dict) -> tuple[list[dict], dict]:
         if str(name).lower() in ("greenhouse", "lever", "ashby") and not cfg["company_boards"].get(str(name).lower()):
             report[name] = "no companies listed (job_search.company_boards)"
             continue
-        if local_area(cfg) and not cfg["include_remote"] and str(name).lower() in ("remotive", "remoteok", "jobicy", "himalayas"):
+        if local_area(cfg) and not cfg["include_remote"] and str(name).lower() in REMOTE_ONLY_SITES:
             report[name] = "skipped (include_remote is off)"
             continue
         try:
@@ -444,7 +626,12 @@ def fetch_posting(url: str) -> tuple[str, str]:
     """('open' | 'closed' | 'unknown', page text). Never asks you to paste anything."""
     import requests
     try:
-        text = jp.fetch_linkedin(url, requests) if "linkedin.com" in url else None
+        text = None
+        if "linkedin.com" in url:
+            linkedin_pause()
+            text = jp.fetch_linkedin(url, requests)
+            if text is None and getattr(jp.fetch_linkedin, "limited", False):
+                return "unknown", ""  # LinkedIn is limiting requests: don't ask it again for the same posting
         if text is None:
             response = requests.get(url, headers=jp.HEADERS, timeout=30, allow_redirects=True)
             if response.status_code in (404, 410):
@@ -679,9 +866,12 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
     where = (f"within {area.get('radius_miles')} miles of {area['center']}" + (" or remote" if cfg["include_remote"] else "")
              if area else ", ".join(cfg["locations"]) + (" (remote only)" if cfg["remote_only"] else ""))
     print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])}\n  Where: {where}. Postings up to {cfg['max_age_days']} days old.")
+    sync_sources(cfg)
     found, report = collect(cfg)
     for name, result in report.items():
-        print(f"  {name:11} {result if isinstance(result, str) else str(result) + ' postings'}")
+        print(f"  {name:15} {result if isinstance(result, str) else str(result) + ' postings'}")
+    for note in (cfg.get("_notes") or {}).values():
+        print(f"  Note: {note}")
     if not any(isinstance(v, int) for v in report.values()):
         print("No site could be searched. Check your internet connection, then run  jobpilot search  again.")
 

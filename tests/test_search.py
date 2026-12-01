@@ -357,3 +357,171 @@ def test_matching_can_be_switched_off(jp, sites, fake_model):
                               "match_resume": False})
     js.run_search()
     assert fake_model.calls == [] and len(history()) == 2
+
+
+# --- LinkedIn "429 Too Many Requests" ---------------------------------------------------------------
+class TooMany(Exception):
+    """Like requests' HTTPError for a 429 answer."""
+    def __init__(self, retry_after=None):
+        super().__init__("429 Client Error: Too Many Requests for url: https://www.linkedin.com/jobs-guest/...")
+        self.response = type("R", (), {"status_code": 429, "headers": {"Retry-After": retry_after} if retry_after else {}})()
+
+
+def linkedin_that_limits(js, monkeypatch, sites, fail_calls):
+    """LinkedIn answers 429 on the numbered calls (1 = the first request)."""
+    data, _ = sites
+    calls, waits = [], []
+
+    def http_get(url, as_json=True, timeout=30):
+        if "remotive.com" in url:
+            return data["remotive"]
+        if "linkedin.com" not in url:
+            raise ConnectionError("site is down")
+        calls.append(url)
+        if len(calls) in fail_calls:
+            raise TooMany("7" if len(calls) == 1 else None)
+        return data["linkedin"] if "start=0" in url else ""
+
+    monkeypatch.setattr(js, "http_get", http_get)
+    monkeypatch.setattr(js.time, "sleep", waits.append)
+    return calls, waits
+
+
+def test_linkedin_429_waits_and_tries_again(jp, sites, monkeypatch, capsys):
+    calls, waits = linkedin_that_limits(js, monkeypatch, sites, fail_calls={1, 2})
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": False,
+                              "linkedin_delay_seconds": 0})
+    result = js.run_search(list_only=True)
+    assert result["report"]["linkedin"] == 4 and len(calls) == 3          # third try worked
+    assert waits[:2] == [7, 40]                                           # what the site asked for, then longer
+    assert "asked to slow down" in capsys.readouterr().out
+
+
+def test_linkedin_429_that_stays_does_not_stop_the_search(jp, sites, monkeypatch, capsys):
+    linkedin_that_limits(js, monkeypatch, sites, fail_calls=set(range(1, 99)))
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin", "remotive"], "auto_create": False,
+                              "linkedin_delay_seconds": 0, "linkedin_retries": 1})
+    result = js.run_search(list_only=True)
+    assert "limiting searches" in result["report"]["linkedin"] and "failed" not in result["report"]["linkedin"]
+    assert result["report"]["remotive"] == 3                              # the other sites are still searched
+
+
+def test_linkedin_429_midway_keeps_what_was_found(jp, sites, monkeypatch, capsys):
+    calls, _ = linkedin_that_limits(js, monkeypatch, sites, fail_calls=set(range(2, 99)))
+    configure(jp, job_search={"titles": ["Senior SDET", "QA Automation Engineer"], "sources": ["linkedin"],
+                              "auto_create": False, "linkedin_delay_seconds": 0, "linkedin_retries": 0})
+    result = js.run_search(list_only=True)
+    assert result["report"]["linkedin"] == 4                              # the first title's postings are kept
+    assert "stopped early" in capsys.readouterr().out
+
+
+def test_linkedin_requests_are_spaced_out(jp, monkeypatch):
+    waits = []
+    monkeypatch.setattr(js.time, "sleep", waits.append)
+    js._linkedin_last[0] = 0.0
+    js.linkedin_pause({"linkedin_delay_seconds": 5})                      # the first request goes straight out
+    js.linkedin_pause({"linkedin_delay_seconds": 5})
+    assert len(waits) == 1 and 4.9 <= waits[0] <= 7.5
+
+
+def test_posting_page_429_is_tried_again(jp, monkeypatch):
+    answers = [(429, ""), (200, '<div class="show-more-less-html__markup">Build test automation.</div>')]
+    waits = []
+
+    class Requests:
+        @staticmethod
+        def get(url, **kw):
+            status, text = answers.pop(0)
+            return type("R", (), {"status_code": status, "ok": status == 200, "text": text, "headers": {}})()
+
+    monkeypatch.setattr(jp.time, "sleep", waits.append)
+    text = jp.fetch_linkedin("https://www.linkedin.com/jobs/view/4000000001/", Requests)
+    assert "Build test automation." in text and waits == [10]
+
+
+# --- the newer sites --------------------------------------------------------------------------------
+def test_rss_dates(jp):
+    assert js.parse_date("Tue, 01 Dec 2026 15:44:24 +0000") == date(2026, 12, 1)
+
+
+def test_newer_sites_are_read(jp, monkeypatch):
+    rss = ('<?xml version="1.0"?><rss><channel><item><title>Keeper Security: Lead QA Engineer</title>'
+           '<region>USA Only</region><pubDate>Mon, 30 Nov 2026 06:04:16 +0000</pubDate>'
+           '<link>https://weworkremotely.com/remote-jobs/keeper-lead-qa</link>'
+           '<description>&lt;p&gt;Lead QA&lt;/p&gt;</description></item></channel></rss>')
+    asked, posted = [], []
+
+    def http_get(url, as_json=True, timeout=30):
+        asked.append(url)
+        if "weworkremotely" in url:
+            return rss
+        if "workingnomads" in url:
+            return [{"title": "Senior QA Automation Engineer", "company_name": "Lemon.io", "location": "Global",
+                     "url": "https://www.workingnomads.com/job/go/1/", "pub_date": "2026-11-27T11:15:47-05:00",
+                     "description": "<p>QA</p>"}]
+        if "4dayweek" in url:
+            return {"data": [
+                {"title": "QA Engineer", "company": {"name": "Guidewire"}, "url": "https://4dayweek.io/job/qa-1",
+                 "posted_at": "2026-11-26T00:00:00Z", "work_arrangement": "hybrid", "description": "QA",
+                 "salary_min": 12000000, "salary_max": 15000000, "salary_currency": "USD", "salary_period": "year",
+                 "locations": [{"city": "Plano", "state": "Texas", "country": "United States", "work_arrangement": "hybrid"}]},
+                {"title": "SDET", "company": {"name": "Netflix"}, "url": "https://4dayweek.io/job/sdet-2",
+                 "posted_at": "2026-11-26T00:00:00Z", "work_arrangement": "remote", "description": "SDET",
+                 "locations": [{"country": "United States", "work_arrangement": "remote"}]}]}
+        if "himalayas" in url:
+            return {"jobs": [{"title": "Staff Software Engineer in Test", "companyName": "Natera", "pubDate": 1796138314,
+                              "guid": "https://himalayas.app/companies/natera/jobs/sdet", "locationRestrictions": ["United States"],
+                              "applicationLink": "https://himalayas.app/companies/natera/jobs/sdet?utm_source=api",
+                              "description": "<p>SDET</p>", "minSalary": None}]}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(js, "http_get", http_get)
+    monkeypatch.setattr(js, "http_post", lambda url, body, timeout=30: posted.append((url, body)) or {"jobs": [
+        {"title": "SDET", "company": "Acme", "link": "https://jooble.org/desc/1", "updated": "2026-11-29T12:55:35.3870000",
+         "location": "Dallas, TX", "snippet": "Automation", "salary": ""}]})
+    monkeypatch.setattr(js.time, "sleep", lambda s: None)
+    configure(jp, job_search={"titles": ["Senior SDET"], "jooble_api_key": "k1",
+                              "local_area": {"center": "Dallas-Fort Worth, TX", "radius_miles": 40}})
+    cfg = js.settings()
+
+    wwr = js.from_weworkremotely(cfg)
+    assert (wwr[0]["company"], wwr[0]["title"], wwr[0]["location"]) == ("Keeper Security", "Lead QA Engineer", "USA Only")
+    assert wwr[0]["posted"] == date(2026, 11, 30) and js.place_ok(wwr[0], cfg)
+
+    nomads = js.from_workingnomads(cfg)
+    assert nomads[0]["company"] == "Lemon.io" and nomads[0]["posted"] == date(2026, 11, 27) and js.place_ok(nomads[0], cfg)
+
+    four = js.from_4dayweek(cfg)
+    assert four[0]["location"] == "Plano, Texas" and four[0]["pay"] == "$120,000 - $150,000"
+    assert four[1]["location"] == "Remote (United States)" and four[1]["kind"] == "remote"
+    assert "country=United%20States" in asked[-1] and "posted_after=7" in asked[-1]
+
+    him = js.from_himalayas(cfg)
+    assert him[0]["url"] == "https://himalayas.app/companies/natera/jobs/sdet" and him[0]["location"] == "United States"
+    assert "search?q=Senior+SDET&country=US&sort=recent" in asked[-1]
+
+    jooble = js.from_jooble(cfg)
+    assert jooble[0]["posted"] == date(2026, 11, 29) and jooble[0]["kind"] == "local"
+    assert posted[0][0].endswith("/api/k1") and posted[0][1]["radius"] == "80" and posted[1][1]["location"] == "Remote"
+
+
+def test_jooble_needs_a_key_and_the_muse_is_gone(jp):
+    cfg = js.settings()
+    with pytest.raises(LookupError, match="jooble_api_key"):
+        js.from_jooble(cfg)
+    with pytest.raises(LookupError, match="no longer available"):
+        js.from_themuse(cfg)
+
+
+def test_your_sites_list_is_kept_current(jp, capsys):
+    configure(jp, job_search={"sources": ["linkedin", "remotive", "themuse", "adzuna", "greenhouse"]})
+    cfg = js.settings()
+    assert js.sync_sources(cfg)
+    assert cfg["sources"] == ["linkedin", "remotive", "weworkremotely", "workingnomads", "4dayweek", "jooble",
+                              "adzuna", "greenhouse"]
+    saved = json.loads(jp.SETTINGS_FILE.read_text(encoding="utf-8"))["job_search"]["sources"]
+    assert saved == cfg["sources"] and "New sites added" in capsys.readouterr().out
+    saved.remove("workingnomads")                                        # you take one out again...
+    configure(jp, job_search={"sources": saved})
+    cfg = js.settings()
+    assert not js.sync_sources(cfg) and "workingnomads" not in cfg["sources"]   # ...and it stays out

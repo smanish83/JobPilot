@@ -451,12 +451,20 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | Site | Notes |
 |---|---|
 | `linkedin` | Public job search, by title and place |
-| `remotive`, `remoteok`, `jobicy`, `himalayas` | Remote-job boards; only jobs open to your `countries_ok` |
-| `themuse` | Software engineering jobs |
+| `remotive`, `remoteok`, `jobicy` | Remote-job boards; only jobs open to your `countries_ok` |
+| `himalayas` | Remote-job board with its own search: one search per job title, jobs open to the U.S., newest first |
+| `weworkremotely` | We Work Remotely's public feeds (DevOps, programming and "all other", where its QA jobs are listed) |
+| `workingnomads` | Working Nomads' public list of remote jobs (small) |
+| `4dayweek` | 4dayweek.io: jobs at companies with shorter or flexible weeks; on-site, hybrid and remote, searched by title in the U.S. |
 | `adzuna` | Collects postings from many job boards and company sites. Needs a free key from developer.adzuna.com: set `adzuna_app_id` and `adzuna_app_key` |
+| `jooble` | Another collector of many job boards and company sites, searched by distance around your area and for remote jobs. Needs a free key from jooble.org/api/about: set `jooble_api_key` |
 | `greenhouse`, `lever`, `ashby` | The careers pages of companies you name in `company_boards`, e.g. `"greenhouse": ["stripe"]` |
 
-**Indeed** does not allow automatic searching, so it is not searched directly; Adzuna covers many of the same postings. You can still paste any Indeed job into `jobpilot tailor` or the window. If a site is down or blocks the search, the others still run, and the first lines of the output say what each site returned.
+**New sites reach you automatically.** When a JobPilot update adds a site, your own `sources` list gets it at the next search (the output says so). A site you then remove stays removed. **The Muse** closed its public job feed in 2026 and is taken out of your list.
+
+**LinkedIn and "429 Too Many Requests".** LinkedIn limits how fast it can be searched. JobPilot leaves `linkedin_delay_seconds` (4) between two LinkedIn requests; when LinkedIn still answers 429 it waits (the time LinkedIn asks for, else 20, 40, 80 seconds) and tries again up to `linkedin_retries` (3) times. If the limit stays, the postings found so far are kept, the other sites are searched as usual, and LinkedIn is tried again by the next search. If you see it often, raise `linkedin_delay_seconds` to 8-10 or search fewer `titles`; the limit is per internet connection and clears by itself, usually within the hour.
+
+**Indeed, Dice, ZipRecruiter and Glassdoor** do not allow automatic searching, so they are not searched directly; Adzuna and Jooble cover many of the same postings. You can still paste any Indeed job into `jobpilot tailor` or the window. If a site is down or blocks the search, the others still run, and the first lines of the output say what each site returned.
 
 **Settings** (`job_search` section of the configuration file; the main ones are also in the window's Settings tab)
 
@@ -471,6 +479,8 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `locations`, `remote_only` | `["United States"]`, `false` | Used only when `local_area.center` is empty |
 | `max_age_days` | `7` | Ignore older postings |
 | `sources` | all of the above | Which sites to search |
+| `linkedin_delay_seconds`, `linkedin_retries` | `4`, `3` | Pause between two LinkedIn requests, and how often to wait and try again after a 429 |
+| `jooble_api_key` | `""` | Your free Jooble key; without it Jooble is skipped |
 | `title_must_include_any`, `title_exclude` | QA / SDET / Test words; Manager, Director, Intern... | A posting's title must contain one of the first list and none of the second |
 | `exclude_companies` | `[]` | Companies you never want listed |
 | `update_statuses_first` | `true` | Read your email replies into the tracker before each search |

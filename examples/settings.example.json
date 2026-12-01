@@ -92,6 +92,9 @@
     ],
     "adzuna_app_id": "",
     "adzuna_app_key": "",
+    "jooble_api_key": "",
+    "linkedin_delay_seconds": 4,
+    "linkedin_retries": 3,
     "company_boards": {
       "greenhouse": [],
       "lever": [],

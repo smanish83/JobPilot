@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.16.0 (2026-12-01)
+
+- **LinkedIn "429 Too Many Requests" is handled.** LinkedIn requests are spaced out (`job_search.linkedin_delay_seconds`, default 4, also while postings are checked); after a 429 the search waits and tries again (`linkedin_retries`, default 3). If the limit stays, the postings already found are kept, the other sites are searched, and the output says so instead of "failed".
+- **More sites:** We Work Remotely, Working Nomads, 4dayweek.io (on-site, hybrid and remote) and Jooble (free key, `jooble_api_key`; searches by distance around your area).
+- **Himalayas** now uses its search (per job title, U.S., newest first) instead of the 20 newest jobs of any kind. **Jobicy** is asked for U.S. jobs, and no longer with a keyword it rejects.
+- **The Muse is removed:** it closed its public job feed (404).
+- Your own `sources` list is kept current: new sites are added once, retired ones taken out.
+
 ## 2.15.0 (2026-11-30)
 
 - **Action column in `Job_Followup_Emails.xlsx`.** Each row has your decision, picked from a list in the cell: *Send follow-up email* (default), *Follow-up sent*, *Wait*, *Got rejection*, *Not going ahead*, or your own words. It is kept on every refresh, colors the cell, and orders the rows: to send first, closed ones in grey at the bottom. A date in Sent On sets it to *Follow-up sent*. `followups.actions` adds your own choices.

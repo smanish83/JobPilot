@@ -78,10 +78,11 @@ import os
 import re
 import shutil
 import sys
+import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.15.0"
+__version__ = "2.16.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -143,10 +144,11 @@ DEFAULT_SETTINGS = {
         "locations": ["United States"],          # used only when local_area.center is empty
         "remote_only": False,                    # used only when local_area.center is empty
         "max_age_days": 7,                       # ignore postings older than this
-        "sources": ["linkedin", "remotive", "remoteok", "jobicy", "himalayas", "themuse", "adzuna",
-                    "greenhouse", "lever", "ashby"],
+        "sources": ["linkedin", "remotive", "remoteok", "jobicy", "himalayas", "weworkremotely", "workingnomads",
+                    "4dayweek", "adzuna", "jooble", "greenhouse", "lever", "ashby"],
         "adzuna_app_id": "",                     # free at developer.adzuna.com: covers many job boards at once
         "adzuna_app_key": "",
+        "jooble_api_key": "",                    # free at jooble.org/api/about: another collector of many job boards
         "company_boards": {"greenhouse": [], "lever": [], "ashby": []},  # careers pages of companies you like
         "title_must_include_any": ["SDET", "QA", "Quality", "Test", "Tester", "Testing", "Automation"],
         "title_exclude": ["Manager", "Director", "VP", "Intern", "Internship", "Junior", "Hardware", "Mechanical",
@@ -160,6 +162,8 @@ DEFAULT_SETTINGS = {
         "max_checks_per_run": 25,                # resume matches per search (one model call each)
         "auto_create": True,                     # create the applications for good matches
         "max_applications_per_run": 5,
+        "linkedin_delay_seconds": 4,             # pause between two LinkedIn requests (it blocks fast searches with "429")
+        "linkedin_retries": 3,                   # after a 429: wait and try again this many times, then move on
         "max_results_per_source": 60,
         "schedule_times": ["08:00", "13:00", "18:00"],  # used by  jobpilot search --schedule
     },
@@ -551,8 +555,15 @@ def fetch_linkedin(url: str, requests) -> str | None:
     if not match:
         return None
     api = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{match.group(1)}"
-    response = requests.get(api, headers=HEADERS, timeout=30)
+    fetch_linkedin.limited = False
+    for wait in (10, 30, None):  # LinkedIn answers 429 when asked too fast: wait and try again, twice
+        response = requests.get(api, headers=HEADERS, timeout=30)
+        if response.status_code not in (429, 999) or wait is None:
+            break
+        asked = str(response.headers.get("Retry-After") or "").strip()
+        time.sleep(min(int(asked), 120) if asked.isdigit() and int(asked) > 0 else wait)
     if not response.ok:
+        fetch_linkedin.limited = response.status_code in (429, 999)
         return None
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(response.text, "html.parser")
