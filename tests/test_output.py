@@ -62,3 +62,17 @@ def test_skips_are_summarized_with_their_reason(jp, fake_model, job_file, run, c
     out = capsys.readouterr().out
     summary = out[out.index("Summary:"):]
     assert "| Not a fit" in summary and "30%" in summary and "Mostly ATM hardware." in summary
+
+
+def test_projects_section_is_written_between_experience_and_learning(jp, tmp_path):
+    from docx import Document
+    from conftest import load_fixture
+    data = jp.normalize_data({**load_fixture("resume"), "projects": [
+        "JobPilot (github.com/example/JobPilot): Open-source job-application tool, built with AI coding agents."]})
+    path = tmp_path / "resume.docx"
+    jp.build_resume(data, path)
+    text = [p.text for p in Document(str(path)).paragraphs]
+    assert "Projects" in text and any(t.startswith("JobPilot (github.com/example/JobPilot): ") for t in text)
+    assert text.index("Professional Experience") < text.index("Projects") < text.index("Professional Development")
+    assert "JobPilot" in jp._resume_text(data)
+    assert jp.RESUME_PROMPT.count('"projects"') == 1 and "ONLY in the projects" in jp.RESUME_PROMPT

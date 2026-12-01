@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.17.0 (2026-12-01)
+
+- **Projects section.** Personal projects in your base resume (a `Projects` section, one per line as `Name (link): ...`) now reach the tailored resume: the 1-3 that fit the job, after Professional Experience. They are never presented as employer work, and a skill found only in a project is not listed under Core Skills. A GitHub link in your contact line is kept.
+
 ## 2.16.2 (2026-12-01)
 
 - **LinkedIn search read only the first 10 postings per title.** LinkedIn's public search gives 10 postings a page; JobPilot expected 25 and stopped after the first page. It now reads `job_search.linkedin_pages` pages (default 3) per title and search, **newest first** instead of LinkedIn's "most relevant" order.

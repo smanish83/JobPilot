@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.16.2"
+__version__ = "2.17.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -437,6 +437,11 @@ ATS rules (the resume MUST pass applicant tracking system screening):
   base "reported progress to management" + posting "communicate testing status to stakeholders" -> use
   "communicated testing status to stakeholders". Keep the facts, change only the wording.
   If the base resume has NO evidence for a phrase, do not use it anywhere.
+- Personal or independent projects from the base resume (a "Projects" section) go in projects: the 1-3 most
+  relevant to the job, one entry each, at most two lines, keeping the link and the base resume's own wording
+  about how the project was built (for example "with AI coding agents"). Never present a project as work done
+  at an employer, never claim more than the base resume says about the candidate's part in it, and do not
+  list a skill that appears ONLY in the projects under Core Skills.
 - Plain text only: no tables, icons, emojis, columns, graphics, or special symbols.
 - Dates as "Month YYYY - Month YYYY" (or "- Present"), same format everywhere.
 - Do not put work authorization or visa text in the contact line or summary.
@@ -445,12 +450,13 @@ Return ONLY one JSON object, no other text, exactly in this shape:
 {
   "name": "...",
   "headline": "...",
-  "contact": "City, ST | phone | email | LinkedIn URL",
+  "contact": "City, ST | phone | email | LinkedIn URL | GitHub URL (only if the base resume has one)",
   "summary": "...",
   "skills": [{"category": "Test Automation Tools", "items": ["Playwright", "Selenium (WebDriver)"]}],
   "experience": [{"company": "...", "location": "City, ST (Remote/Hybrid)", "title": "...",
                   "dates": "Month YYYY - Month YYYY", "description": "optional one-line company/role context, or empty",
                   "bullets": ["..."]}],
+  "projects": ["Project name (link without https://): what it is and the candidate's part in it"],
   "education": ["Degree | School, City, ST | dates"],
   "certifications": [],
   "professional_development": ["Title (Self-Directed, YYYY): what was learned"]
@@ -954,7 +960,7 @@ def normalize_data(data: dict) -> dict:
                      "bullets": _str_list(job.get("bullets") or job.get("highlights"))})
     data["experience"] = jobs
 
-    for key in ("education", "certifications", "professional_development", "matched_keywords", "gaps"):
+    for key in ("education", "certifications", "projects", "professional_development", "matched_keywords", "gaps"):
         data[key] = _str_list(data.get(key))
 
     letter = _decode(data.get("cover_letter")) or {}
@@ -1159,7 +1165,7 @@ def generate_study(data: dict, guide: bool = True, questions: bool = False) -> d
     client = make_client()
     analysis = {k: data.get(k) for k in ("company", "job_title", "job_location", "job_requirements", "gaps", "fit")}
     resume = {k: data.get(k) for k in ("headline", "summary", "skills", "experience", "education",
-                                       "certifications", "professional_development")}
+                                       "certifications", "projects", "professional_development")}
     shared = (f"<job_analysis>\n{json.dumps(analysis, indent=1)}\n</job_analysis>\n\n"
               f"<candidate_resume>\n{json.dumps(resume, indent=1)}\n</candidate_resume>\n\n"
               f"<job_posting>\n{data.get('job_description_raw', '')}\n</job_posting>\n\n")
@@ -1275,7 +1281,7 @@ def add_section_heading(doc, title: str):
 
 
 RESUME_SECTIONS = {"summary": "Professional Summary", "skills": "Core Skills",
-                   "experience": "Professional Experience",
+                   "experience": "Professional Experience", "projects": "Projects",
                    "professional_development": "Professional Development",
                    "education": "Education", "certifications": "Certifications"}
 
@@ -1315,9 +1321,11 @@ def build_resume(data: dict, path: Path):
             bp = doc.add_paragraph(bullet, style="List Bullet")
             bp.paragraph_format.space_after = Pt(1)
 
-    if data.get("professional_development"):
-        add_section_heading(doc, RESUME_SECTIONS["professional_development"])
-        for item in data["professional_development"]:
+    for key in ("projects", "professional_development"):
+        if not data.get(key):
+            continue
+        add_section_heading(doc, RESUME_SECTIONS[key])
+        for item in data[key]:
             p = doc.add_paragraph()
             p.paragraph_format.space_after = Pt(2)
             title, sep, rest = item.partition(":")
@@ -1810,7 +1818,7 @@ def estimate_resume_pages(data: dict) -> float:
         height += 11.5 * 1.22 + 1
     height += 9.5 * 1.22 + 4 + (10 * 1.22 + 6 if work_auth() else 0)
     heading = 12 * 1.22 + 11 + 2                 # section heading with spacing and rule
-    sections = 3 + sum(1 for k in ("professional_development", "education", "certifications") if data.get(k))
+    sections = 3 + sum(1 for k in ("projects", "professional_development", "education", "certifications") if data.get(k))
     height += sections * heading
     height += lines(data.get("summary", ""), body_chars) * line
     for g in data.get("skills", []):
@@ -1820,7 +1828,7 @@ def estimate_resume_pages(data: dict) -> float:
         if job.get("description"):
             height += lines(job["description"], body_chars) * line + 2
         height += sum(lines(b, bullet_chars) * line + 1 for b in job.get("bullets", []))
-    for item in data.get("professional_development", []):
+    for item in data.get("projects", []) + data.get("professional_development", []):
         height += lines(item, body_chars) * line + 2
     for item in data.get("education", []) + data.get("certifications", []):
         height += lines(item, body_chars) * line
@@ -2550,7 +2558,7 @@ def _resume_text(data: dict) -> str:
                     + [f"{g['category']} {' '.join(g['items'])}" for g in data.get("skills", [])]
                     + [" ".join([j["title"], j.get("description", ""), *j["bullets"]]) for j in data.get("experience", [])]
                     + data.get("education", []) + data.get("certifications", [])
-                    + data.get("professional_development", []))
+                    + data.get("projects", []) + data.get("professional_development", []))
 
 
 def _dashes(text: str) -> str:
