@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.16.1 (2026-12-01)
+
+- **A "remote" search result must really be remote.** LinkedIn's remote filter also returns hybrid and on-site jobs in other cities, and those were listed and created. Now, when a job is not in your area, the posting itself decides: hybrid or on-site elsewhere is skipped, so is a posting that never says it is remote, and so is "remote, but you must live near our offices" when none of the offices is in your area. Skipped jobs go to `skipped_not_a_fit.csv` with the reason. Jobs waiting from an earlier search are checked the same way.
+
 ## 2.16.0 (2026-12-01)
 
 - **LinkedIn "429 Too Many Requests" is handled.** LinkedIn requests are spaced out (`job_search.linkedin_delay_seconds`, default 4, also while postings are checked); after a 429 the search waits and tries again (`linkedin_retries`, default 3). If the limit stays, the postings already found are kept, the other sites are searched, and the output says so instead of "failed".

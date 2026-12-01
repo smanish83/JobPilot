@@ -525,3 +525,45 @@ def test_your_sites_list_is_kept_current(jp, capsys):
     configure(jp, job_search={"sources": saved})
     cfg = js.settings()
     assert not js.sync_sources(cfg) and "workingnomads" not in cfg["sources"]   # ...and it stays out
+
+
+# --- a "remote" search result must really be remote --------------------------------------------------
+AREA = {"job_search": {"local_area": {"center": "Dallas-Fort Worth", "radius_miles": 40,
+                                      "places": ["Dallas", "Allen", "Plano", "Irving"], "states": ["TX", "Texas"]}}}
+
+
+@pytest.mark.parametrize("location, kind, arrangement, text, problem", [
+    ("Shakopee, MN", "remote", "Hybrid (3 days per week in Shakopee, MN office)", "", "Hybrid"),       # LinkedIn "remote" hit
+    ("Fort Mill, SC", "remote", "Not listed", "", "does not say the job is remote"),
+    ("Fort Mill, SC", "remote", "On-site", "", "On-site"),
+    ("Overland, TX", "remote", "Remote (must live within ~70 miles of offices, e.g., Allen, TX)", "", ""),
+    ("Charlotte, NC", "remote", "Remote (must live within 70 miles of an office)", "Offices: Charlotte, NC; Monett, MO", "none is in your area"),
+    ("Charlotte, NC", "remote", "Remote (must live within 70 miles of an office)", "Offices in Allen, TX and Charlotte, NC", ""),
+    ("Atlanta, GA", "remote", "Remote (US)", "", ""),
+    ("Irving, TX", "local", "On-site", "", ""),                                                        # near you: any arrangement
+    ("Austin, TX", "", "Hybrid (Dallas, TX office)", "", ""),                                          # the office is in your area
+])
+def test_location_is_confirmed_from_the_posting(jp, location, kind, arrangement, text, problem):
+    configure(jp, **AREA)
+    j = {"title": "Senior SDET", "company": "X", "location": location, "kind": kind, "source": "LinkedIn", "text": text}
+    analysis = {"job_location": location, "job_requirements": {"work_arrangement": arrangement}, "job_description_raw": text}
+    got = js.location_problem(j, analysis, js.settings())
+    assert (problem in got) if problem else got == ""
+
+
+def test_remote_board_job_without_an_arrangement_is_kept(jp):
+    configure(jp, **AREA)
+    j = {"title": "Senior SDET", "company": "X", "location": "USA", "kind": "", "source": "Remotive", "text": ""}
+    assert js.location_problem(j, {"job_location": "USA", "job_requirements": {"work_arrangement": "Not listed"}}, js.settings()) == ""
+
+
+def test_hybrid_job_far_away_is_not_listed_or_created(jp, sites, fake_model, monkeypatch):
+    data, _ = sites
+    card = linkedin_card(4000000021, "Senior SDET", "Entrust", "Shakopee, MN", 1)
+    monkeypatch.setattr(js, "http_get", lambda url, as_json=True, timeout=30:
+                        card if "f_WT=2" in url and "start=0" in url else "")   # only LinkedIn's "remote" search has it
+    fake_model.analysis["job_requirements"]["work_arrangement"] = "Hybrid (3 days per week in Shakopee, MN office)"
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": True, **AREA["job_search"]})
+    result = js.run_search()
+    assert result["created"] == 0 and history() == {}
+    assert "outside your area" in Path("applications/skipped_not_a_fit.csv").read_text(encoding="utf-8")

@@ -675,6 +675,35 @@ def posting_text(j: dict) -> str:
     return j["text"] if j["title"].lower() in j["text"].lower()[:400] else header + "\n" + j["text"]
 
 
+def location_problem(j: dict, analysis: dict, cfg: dict) -> str:
+    """Why this job is outside your area after all, or "". A site's "remote" search (LinkedIn's above all) also
+    returns hybrid and on-site jobs in other cities, so the posting itself has the last word: a job that is not
+    near you must say it is remote."""
+    area = local_area(cfg)
+    if not area:
+        return ""
+    where = str(analysis.get("job_location") or j.get("location") or "").strip()
+    arrangement = str((analysis.get("job_requirements") or {}).get("work_arrangement") or "").strip()
+    if (j.get("kind") == "local" or in_local_area(str(j.get("location") or ""), area) or in_local_area(where, area)
+            or in_local_area(arrangement, area)):
+        return ""
+    low = arrangement.lower()
+    place = where or "its location"
+    if re.match(r"\s*(hybrid|on-?site|onsite|in[- ]office|in[- ]person)", low):
+        return f"work arrangement is {arrangement}; {place} is outside your area"
+    if "remote" in low:
+        tied = re.search(r"must (live|reside|be (located|based))|within [^.]{0,20}miles|commut|residents? of", low)
+        names = [str(area.get("center") or "")] + [str(p) for p in area.get("places") or []]
+        text = str(analysis.get("job_description_raw") or j.get("text") or "")
+        if tied and not any(n.strip() and jp.keyword_in(n.strip(), text) for n in names):
+            return f"remote only for people living near its offices ({arrangement}); none is in your area"
+        return ""
+    sources = {j.get("source"), *(j.get("sources") or [])} - {None, ""}
+    if (sources and sources <= REMOTE_BOARDS) or re.search(r"\bremote\b", f"{j.get('title')} {j.get('location')}", re.I):
+        return ""
+    return f"the posting does not say the job is remote, and {place} is outside your area"
+
+
 def match_resume(j: dict, base_resume: str, rules: list, by_name: dict, min_fit: int) -> tuple[bool, str]:
     """(matches, why). Compares the posting's requirements with your resume: your conditions first (no model
     call), then the job analysis (fit score, citizenship / green card / clearance, title, pay, arrangement).
@@ -698,6 +727,9 @@ def match_resume(j: dict, base_resume: str, rules: list, by_name: dict, min_fit:
             return False, "already done: " + jp.describe_previous(prev)
     score = jp.fit_score(analysis)
     reasons = jp.condition_failures(analysis)
+    away = location_problem(j, analysis, settings())
+    if away:
+        reasons.append(away)
     if reasons or (min_fit and score is not None and score < min_fit):
         err = jp.NotAFit(analysis, score, reasons)
         jp.log_not_a_fit(err, j["url"])
@@ -918,6 +950,13 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
     # longer fits is forgotten, so a later search can list it afresh if it fits after all.
     for j in list(waiting):
         if keep({**j, "source": (j.get("sources") or [""])[0]}, cfg, today):
+            waiting.remove(j)
+            state.pop(state_key(j), None)
+            continue
+        away = location_problem(j, j["analysis"], cfg) if isinstance(j.get("analysis"), dict) else ""
+        if away:  # listed by an earlier search, before the posting's own location was checked
+            print(f"  Dropped {j['title']} at {j['company']}: {away}")
+            jp.log_not_a_fit(jp.NotAFit(j["analysis"], j.get("fit"), [away]), j["url"])
             waiting.remove(j)
             state.pop(state_key(j), None)
 
