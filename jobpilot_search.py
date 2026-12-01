@@ -148,10 +148,26 @@ def local_area(cfg: dict) -> dict:
     return area if str(area.get("center") or "").strip() else {}
 
 
+LINKEDIN_PAGE = 10  # LinkedIn's public search gives 10 postings a page
+
+
+def linkedin_window(cfg: dict, now: datetime | None = None) -> int:
+    """How far back to ask LinkedIn, in seconds. The first search looks back max_age_days; a search that follows
+    a complete one looks back to that search plus half a day (at least a day), so its few pages hold what is new."""
+    full = int(cfg["max_age_days"]) * 86400
+    try:
+        last = datetime.fromisoformat((search_dir() / "linkedin_last_search.txt").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return full
+    since = ((now or datetime.now()) - last).total_seconds()
+    return full if since < 0 else int(min(full, max(86400, since + 43200)))
+
+
 def from_linkedin(cfg: dict) -> list[dict]:
     from bs4 import BeautifulSoup
     found = []
-    seconds = int(cfg["max_age_days"]) * 86400
+    seconds = linkedin_window(cfg)
+    pages = max(1, int(cfg.get("linkedin_pages", 3) or 1))
     area = local_area(cfg)
     if area:  # one search around you, one for remote jobs anywhere in the country
         searches = [(area["center"], f"&distance={int(float(area.get('radius_miles') or 25))}", "local")]
@@ -162,9 +178,10 @@ def from_linkedin(cfg: dict) -> list[dict]:
                     for place in cfg["locations"] or ["United States"]]
     for title in cfg["titles"]:
         for place, extra, kind in searches:
-            for start in (0, 25):
+            for start in range(0, pages * LINKEDIN_PAGE, LINKEDIN_PAGE):
                 url = ("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
-                       f"?keywords={quote_plus(title)}&location={quote_plus(place)}&f_TPR=r{seconds}&start={start}{extra}")
+                       f"?keywords={quote_plus(title)}&location={quote_plus(place)}&f_TPR=r{seconds}"
+                       f"&sortBy=DD&start={start}{extra}")  # sortBy=DD: newest first
                 try:
                     page = linkedin_get(url, cfg)
                 except Exception as err:
@@ -191,8 +208,12 @@ def from_linkedin(cfg: dict) -> list[dict]:
                                      link.get("href", "").split("?")[0],
                                      parse_date(when.get("datetime") if when else None) or date.today(),
                                      where.get_text(" ", strip=True) if where else "", kind=kind))
-                if len(cards) < 25:
+                if len(cards) < LINKEDIN_PAGE:
                     break
+    try:  # a complete search: the next one only needs what is newer
+        (search_dir() / "linkedin_last_search.txt").write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+    except OSError:
+        pass
     return found
 
 

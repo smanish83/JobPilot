@@ -567,3 +567,38 @@ def test_hybrid_job_far_away_is_not_listed_or_created(jp, sites, fake_model, mon
     result = js.run_search()
     assert result["created"] == 0 and history() == {}
     assert "outside your area" in Path("applications/skipped_not_a_fit.csv").read_text(encoding="utf-8")
+
+
+# --- LinkedIn gives 10 postings a page ---------------------------------------------------------------
+def test_linkedin_reads_more_than_the_first_page_newest_first(jp, sites, monkeypatch):
+    asked = []
+
+    def http_get(url, as_json=True, timeout=30):
+        if "linkedin.com" not in url:
+            raise ConnectionError("site is down")
+        asked.append(url)
+        start = int(url.split("&start=")[1].split("&")[0])
+        count = {0: 10, 10: 10, 20: 4}.get(start, 0)            # 24 postings in all: two full pages and a short one
+        return "".join(linkedin_card(4100000000 + start + n, "Senior SDET", f"Company {start + n}", "Remote (US)", 1)
+                       for n in range(count))
+
+    monkeypatch.setattr(js, "http_get", http_get)
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["linkedin"], "auto_create": False,
+                              "linkedin_delay_seconds": 0, "linkedin_pages": 5, "match_resume": False})
+    result = js.run_search(list_only=True)
+    assert result["report"]["linkedin"] == 24 and len(asked) == 3   # stops at the short page, not after the first
+    assert all("sortBy=DD" in u for u in asked) and "start=10" in asked[1]
+
+
+def test_linkedin_looks_back_only_as_far_as_needed(jp):
+    from datetime import datetime, timedelta
+    cfg = {"max_age_days": 7}
+    assert js.linkedin_window(cfg) == 7 * 86400                                   # first search: the whole week
+    now = datetime(2026, 12, 1, 18, 0)
+    stamp = js.search_dir() / "linkedin_last_search.txt"
+    stamp.write_text((now - timedelta(hours=5)).isoformat(), encoding="utf-8")
+    assert js.linkedin_window(cfg, now) == 86400                                  # searched 5 hours ago: one day
+    stamp.write_text((now - timedelta(days=3)).isoformat(), encoding="utf-8")
+    assert js.linkedin_window(cfg, now) == 3 * 86400 + 43200                      # 3 days ago: back to then, plus a margin
+    stamp.write_text((now - timedelta(days=30)).isoformat(), encoding="utf-8")
+    assert js.linkedin_window(cfg, now) == 7 * 86400

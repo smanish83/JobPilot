@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.16.1"
+__version__ = "2.16.2"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -163,6 +163,7 @@ DEFAULT_SETTINGS = {
         "auto_create": True,                     # create the applications for good matches
         "max_applications_per_run": 5,
         "linkedin_delay_seconds": 4,             # pause between two LinkedIn requests (it blocks fast searches with "429")
+        "linkedin_pages": 3,                     # pages (10 postings each, newest first) per title and search
         "linkedin_retries": 3,                   # after a 429: wait and try again this many times, then move on
         "max_results_per_source": 60,
         "schedule_times": ["08:00", "13:00", "18:00"],  # used by  jobpilot search --schedule

@@ -464,6 +464,8 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 
 **New sites reach you automatically.** When a JobPilot update adds a site, your own `sources` list gets it at the next search (the output says so). A site you then remove stays removed. **The Muse** closed its public job feed in 2026 and is taken out of your list.
 
+**Why a job you saw on LinkedIn may not be listed.** The search uses your `titles` as LinkedIn keywords, so a job that only shows for other words (say "Software Test Engineer") is found only if you add those words to `titles`. Per title it reads `linkedin_pages` pages of 10, newest first. Then your own rules apply: the title must contain one of `title_must_include_any`, the job must be in your area or remote, and it must pass the resume match and your conditions (fit, clearance and so on). Jobs dropped by the last two are in `skipped_not_a_fit.csv`.
+
 **LinkedIn and "429 Too Many Requests".** LinkedIn limits how fast it can be searched. JobPilot leaves `linkedin_delay_seconds` (4) between two LinkedIn requests; when LinkedIn still answers 429 it waits (the time LinkedIn asks for, else 20, 40, 80 seconds) and tries again up to `linkedin_retries` (3) times. If the limit stays, the postings found so far are kept, the other sites are searched as usual, and LinkedIn is tried again by the next search. If you see it often, raise `linkedin_delay_seconds` to 8-10 or search fewer `titles`; the limit is per internet connection and clears by itself, usually within the hour.
 
 **Indeed, Dice, ZipRecruiter and Glassdoor** do not allow automatic searching, so they are not searched directly; Adzuna and Jooble cover many of the same postings. You can still paste any Indeed job into `jobpilot tailor` or the window. If a site is down or blocks the search, the others still run, and the first lines of the output say what each site returned.
@@ -481,6 +483,7 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `locations`, `remote_only` | `["United States"]`, `false` | Used only when `local_area.center` is empty |
 | `max_age_days` | `7` | Ignore older postings |
 | `sources` | all of the above | Which sites to search |
+| `linkedin_pages` | `3` | Pages read per title and search on LinkedIn: 10 postings a page, newest first. More pages find more, take longer and meet LinkedIn's limit sooner |
 | `linkedin_delay_seconds`, `linkedin_retries` | `4`, `3` | Pause between two LinkedIn requests, and how often to wait and try again after a 429 |
 | `jooble_api_key` | `""` | Your free Jooble key; without it Jooble is skipped |
 | `title_must_include_any`, `title_exclude` | QA / SDET / Test words; Manager, Director, Intern... | A posting's title must contain one of the first list and none of the second |

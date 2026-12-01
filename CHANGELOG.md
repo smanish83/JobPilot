@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.16.2 (2026-12-01)
+
+- **LinkedIn search read only the first 10 postings per title.** LinkedIn's public search gives 10 postings a page; JobPilot expected 25 and stopped after the first page. It now reads `job_search.linkedin_pages` pages (default 3) per title and search, **newest first** instead of LinkedIn's "most relevant" order.
+- After a complete LinkedIn search, the next one only looks back to that search plus half a day (at least 24 hours), so the pages it reads hold what is new.
+
 ## 2.16.1 (2026-12-01)
 
 - **A "remote" search result must really be remote.** LinkedIn's remote filter also returns hybrid and on-site jobs in other cities, and those were listed and created. Now, when a job is not in your area, the posting itself decides: hybrid or on-site elsewhere is skipped, so is a posting that never says it is remote, and so is "remote, but you must live near our offices" when none of the offices is in your area. Skipped jobs go to `skipped_not_a_fit.csv` with the reason. Jobs waiting from an earlier search are checked the same way.
