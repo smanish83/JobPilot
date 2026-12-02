@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.17.1 (2026-12-02)
+
+- **Gmail app password instructions.** HOW_TO_USE now walks through creating the app password step by step, explains the "tap Yes on your phone" prompt, and lists what each sign-in error means. When Gmail rejects the sign-in, `jobpilot status` now says what to do.
+
 ## 2.17.0 (2026-12-01)
 
 - **Projects section.** Personal projects in your base resume (a `Projects` section, one per line as `Name (link): ...`) now reach the tailored resume: the 1-3 that fit the job, after Professional Experience. They are never presented as employer work, and a skill found only in a project is not listed under Core Skills. A GitHub link in your contact line is kept.

@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.17.0"
+__version__ = "2.17.1"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -3874,6 +3874,12 @@ def run_status_update(extra: list[str] | None = None, quiet_when_not_set_up: boo
     if done.returncode != 0:
         problem = (done.stderr or "").strip().splitlines()[-1:] or ["unknown problem"]
         print(f"Status update did not finish: {problem[0]}")
+        if re.search(r"application-specific password|invalid credentials|authentication failed", problem[0], re.I):
+            print("  Gmail needs an app password, not your normal password. Create one at\n"
+                  "  myaccount.google.com/apppasswords, then run\n"
+                  '    setx JOBSTATUS_GMAIL_APP_PASSWORD "xxxx xxxx xxxx xxxx"\n'
+                  "  and open a new window. Changing your Google password revokes old app passwords.\n"
+                  "  (HOW_TO_USE.md, \"Updating statuses from your email\".)")
         return False
     return True
 

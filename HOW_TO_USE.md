@@ -379,12 +379,33 @@ It also gives a **range to quote**, starting at the suggested ask. If a posting 
 
 It only reads mail (it cannot send or delete), never deletes anything from the tracker, and skips emails it has already processed, so you can run it as often as you like.
 
-**One-time setup:** in your Google Account turn on 2-Step Verification and create an *App password* (Mail), enable IMAP in Gmail's settings, then set two environment variables and open a new terminal:
+**One-time setup.** Gmail does not let a program sign in with your normal password. It needs an **app password**: a separate 16-character password that Google creates for one program.
 
-```
-setx JOBSTATUS_GMAIL_ADDRESS "you@gmail.com"
-setx JOBSTATUS_GMAIL_APP_PASSWORD "xxxx xxxx xxxx xxxx"
-```
+1. **Turn on 2-Step Verification** at myaccount.google.com/security, if it is not on already. App passwords only exist when it is on.
+2. **Create the app password** at myaccount.google.com/apppasswords: type a name such as "JobPilot" and click **Create**. Google shows 16 letters in four groups, once. Copy them.
+   - Signing in to that page in your browser may show "Check your phone: tap Yes on the notification". That is the normal 2-Step check for the browser; tap **Yes** on your phone and carry on. JobPilot itself never causes that prompt.
+3. **Save your address and the app password** in a Command Prompt (the 16 letters in place of the x's):
+
+   ```
+   setx JOBSTATUS_GMAIL_ADDRESS "you@gmail.com"
+   setx JOBSTATUS_GMAIL_APP_PASSWORD "xxxx xxxx xxxx xxxx"
+   ```
+4. **Close that window and open a new one.** `setx` only reaches windows opened afterwards. Restart the JobPilot window too if it is running.
+5. **Test it:** `jobpilot status`.
+
+Keep the app password out of notes, chats and files; the `setx` line is the only place it goes. On Mac or Linux use `export` in your shell profile instead of `setx`.
+
+**If it does not work**
+
+| Message | What it means | What to do |
+|---|---|---|
+| `Application-specific password required` | The variable holds your normal Gmail password, or no valid app password | Create an app password (step 2) and save it (steps 3-4) |
+| `Invalid credentials` / `Authentication failed` | The app password is mistyped or was revoked. Google revokes every app password when you change your Google password | Create a new one and save it again |
+| "The setting you are looking for is not available" on the app passwords page | 2-Step Verification is off, or the account uses only security keys or Advanced Protection, or it is a work/school account whose administrator disabled app passwords | Turn on 2-Step Verification, or use a personal Gmail account |
+| `Status update skipped: Gmail is not set up` | One of the two variables is missing in this window | Run the `setx` lines, then open a new window |
+| It worked before and stopped | You changed your Google password | Create a new app password |
+
+Google's own page on app passwords: https://support.google.com/accounts/answer/185833
 
 | Command | What it does |
 |---|---|

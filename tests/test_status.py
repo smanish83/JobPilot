@@ -96,3 +96,18 @@ def test_a_failed_update_does_not_stop_the_search(jp, updater_calls, monkeypatch
     js.run_search(list_only=True)
     out = capsys.readouterr().out
     assert "it is open in Excel" in out and "JobPilot search" in out
+
+
+def test_rejected_gmail_sign_in_says_how_to_fix_it(jp, updater_calls, monkeypatch, capsys):
+    import subprocess
+
+    class Failed:
+        returncode, stdout = 1, "Reading Gmail (someone@example.com) since 2026-11-16 ..."
+        stderr = ("Traceback (most recent call last):\n"
+                  "imaplib.IMAP4.error: [ALERT] Application-specific password required: "
+                  "https://support.google.com/accounts/answer/185833 (Failure)")
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: Failed())
+    assert jp.run_status_update() is False
+    out = capsys.readouterr().out
+    assert "did not finish" in out and "myaccount.google.com/apppasswords" in out and "setx JOBSTATUS_GMAIL_APP_PASSWORD" in out

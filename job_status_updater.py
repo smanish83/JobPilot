@@ -21,8 +21,11 @@ It never deletes anything. Already-processed emails are skipped (Message-ID is
 kept in the Email Log), so you can run it as often as you like.
 
 ONE-TIME SETUP (Windows)
-  1. Google Account > Security > turn on 2-Step Verification, then create an
-     "App password" (Mail).  Gmail > Settings > Forwarding and POP/IMAP > Enable IMAP.
+  1. Gmail needs an APP PASSWORD here, not your normal password:
+       - turn on 2-Step Verification at myaccount.google.com/security
+       - create one at myaccount.google.com/apppasswords (name it "JobPilot"); copy the 16 letters
+     Your normal password gives "Application-specific password required". Changing your
+     Google password revokes app passwords: create a new one afterwards.
   2. In a terminal:
         setx JOBSTATUS_GMAIL_ADDRESS "you@gmail.com"
         setx JOBSTATUS_GMAIL_APP_PASSWORD "xxxx xxxx xxxx xxxx"
