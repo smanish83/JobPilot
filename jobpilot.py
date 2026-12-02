@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.17.1"
+__version__ = "2.18.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -105,6 +105,8 @@ DEFAULT_SETTINGS = {
     },
     "resume": {
         "max_pages": 2,                  # longer resumes are trimmed automatically
+        "bold_skills": "preferred",      # bold the posting's skills in the resume text: "preferred", "required",
+                                         # "all" (both) or "off"
         "shorten_role_first": "",        # company whose bullets go first when too long ("" = your oldest role)
         "drop_bachelors_if_higher_degree": True,  # when still too long and a Master's/PhD/MBA is listed
     },
@@ -1286,21 +1288,72 @@ RESUME_SECTIONS = {"summary": "Professional Summary", "skills": "Core Skills",
                    "education": "Education", "certifications": "Certifications"}
 
 
+def bold_terms(data: dict) -> list[str]:
+    """The posting's skills to show in bold in the resume (setting resume.bold_skills): the posting keywords that
+    come from its PREFERRED qualifications, its REQUIRED ones, or both. Only words already in the resume are
+    ever bolded, so this adds nothing to it."""
+    mode = str(cfg("resume.bold_skills", "preferred") or "off").strip().lower()
+    if mode in ("off", "none", "no", "false", ""):
+        return []
+    req = data.get("job_requirements") or {}
+    keywords = [str(k).strip() for k in req.get("tech_stack") or [] if len(str(k).strip()) > 1]
+    said = lambda key: " \n ".join(str(i.get("requirement") if isinstance(i, dict) else i) for i in req.get(key) or [])
+    preferred_text, required_text = said("preferred"), said("required")
+    listed_required = {str(k).strip().lower() for k in req.get("required_keywords") or []}
+    preferred = [k for k in keywords if keyword_in(k, preferred_text)]
+    required = [k for k in keywords if k.lower() in listed_required or keyword_in(k, required_text)]
+    chosen = {"preferred": preferred, "required": required}.get(mode, preferred + required)
+    return sorted(dict.fromkeys(chosen), key=len, reverse=True)  # longest first: "GitHub Actions" before "GitHub"
+
+
+def longer_names(data: dict, terms: list[str]) -> list[str]:
+    """Names in the resume's own skills that merely contain a bold term, such as "GitHub Copilot" for "GitHub":
+    a different thing from what the posting asked for, so the term inside them stays plain."""
+    wanted = {t.lower() for t in terms}
+    names = [str(i) for g in data.get("skills", []) for i in g.get("items", [])]
+    names += [str(k) for k in (data.get("job_requirements") or {}).get("tech_stack") or []]
+    return sorted({n.strip() for n in names if n.strip().lower() not in wanted and len(n.split()) <= 4
+                   and any(keyword_in(t, n) for t in terms)}, key=len, reverse=True)
+
+
+def add_text(paragraph, text: str, terms: list[str], italic: bool = False, plain: list[str] | tuple = ()):
+    """Writes text into the paragraph, with each whole-word occurrence of a term in bold. A term inside one of
+    the longer `plain` names is left as it is."""
+    text = str(text or "")
+    wanted = {t.lower() for t in terms}
+    pattern = "|".join(re.escape(t) for t in sorted([*terms, *plain], key=len, reverse=True)) if terms else ""
+    last = 0
+    if pattern:
+        for m in re.finditer(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", text, re.IGNORECASE):
+            if m.group(0).lower() not in wanted:
+                continue
+            if m.start() > last:
+                paragraph.add_run(text[last:m.start()]).italic = italic or None
+            run = paragraph.add_run(m.group(0))
+            run.bold, run.italic = True, italic or None
+            last = m.end()
+    if last < len(text):
+        paragraph.add_run(text[last:]).italic = italic or None
+    return paragraph
+
+
 def build_resume(data: dict, path: Path):
     """Layout follows the base resume: name, headline, contact, then standard sections.
     Single column, no tables/text boxes/images, contact info in the body (not the Word header)."""
     doc = new_document(10.5)
     add_name_header(doc, data["name"], data["contact"], data.get("headline", ""))
+    terms = bold_terms(data)
+    plain = longer_names(data, terms)
 
     add_section_heading(doc, RESUME_SECTIONS["summary"])
-    doc.add_paragraph(data["summary"])
+    add_text(doc.add_paragraph(), data["summary"], terms, plain=plain)
 
     add_section_heading(doc, RESUME_SECTIONS["skills"])
     for group in data.get("skills", []):
         p = doc.add_paragraph(style="List Bullet")
         p.paragraph_format.space_after = Pt(1)
         p.add_run(f"{group['category']}: ").bold = True
-        p.add_run(", ".join(group["items"]))
+        add_text(p, ", ".join(group["items"]), terms, plain=plain)
 
     add_section_heading(doc, RESUME_SECTIONS["experience"])
     for job in data.get("experience", []):
@@ -1316,9 +1369,9 @@ def build_resume(data: dict, path: Path):
         if job.get("description"):
             p = doc.add_paragraph()
             p.paragraph_format.space_after = Pt(2)
-            p.add_run(job["description"]).italic = True
+            add_text(p, job["description"], terms, italic=True, plain=plain)
         for bullet in job["bullets"]:
-            bp = doc.add_paragraph(bullet, style="List Bullet")
+            bp = add_text(doc.add_paragraph(style="List Bullet"), bullet, terms, plain=plain)
             bp.paragraph_format.space_after = Pt(1)
 
     for key in ("projects", "professional_development"):
@@ -1331,9 +1384,9 @@ def build_resume(data: dict, path: Path):
             title, sep, rest = item.partition(":")
             if sep and len(title) <= 80:  # "AI Agent Development (Self-Directed, 2026): ..."
                 p.add_run(title.strip() + ": ").bold = True
-                p.add_run(rest.strip())
+                add_text(p, rest.strip(), terms, plain=plain)
             else:
-                p.add_run(item)
+                add_text(p, item, terms, plain=plain)
     if data.get("education"):
         add_section_heading(doc, RESUME_SECTIONS["education"])
         for item in data["education"]:

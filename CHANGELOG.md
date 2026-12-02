@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.18.0 (2026-12-02)
+
+- **Preferred skills in bold.** The skills a posting lists under its preferred qualifications are set in bold wherever they appear in the resume (summary, Core Skills, bullets, projects), so it is easier to scan. Nothing is added or reworded. `resume.bold_skills` chooses `"preferred"` (default), `"required"`, `"all"` or `"off"`.
+
 ## 2.17.1 (2026-12-02)
 
 - **Gmail app password instructions.** HOW_TO_USE now walks through creating the app password step by step, explains the "tap Yes on your phone" prompt, and lists what each sign-in error means. When Gmail rejects the sign-in, `jobpilot status` now says what to do.

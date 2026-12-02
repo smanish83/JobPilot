@@ -14,6 +14,7 @@
   },
   "resume": {
     "max_pages": 2,
+    "bold_skills": "preferred",
     "shorten_role_first": "",
     "drop_bachelors_if_higher_degree": true
   },

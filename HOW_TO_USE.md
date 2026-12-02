@@ -224,6 +224,7 @@ Everything you can change lives in one file: `.resume_agent\settings.json` in yo
   },
   "resume": {
     "max_pages": 2,
+    "bold_skills": "preferred",
     "shorten_role_first": "",
     "drop_bachelors_if_higher_degree": true
   },
@@ -275,13 +276,16 @@ In file names you can use `{name}`, `{first}`, `{last}`, `{company}`, `{title}` 
 
 PDFs are made with Microsoft Word (Windows, through pywin32, which the setup installs) or LibreOffice (free, any system). If neither is available, the Word file is kept and you are told. For online applications, **.docx is the safest format for ATS**; `both` gives you a PDF to email as well.
 
-**resume**: length
+**resume**: length and bold skills
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `max_pages` | `2` | Page limit (see section 8) |
 | `shorten_role_first` | `""` | Company whose bullets are cut first when too long (empty = your oldest role) |
 | `drop_bachelors_if_higher_degree` | `true` | Allow removing the Bachelor's degree when still too long |
+| `bold_skills` | `"preferred"` | Which of the posting's skills are shown in **bold** in the resume text: `"preferred"` (from its preferred qualifications), `"required"`, `"all"` (both) or `"off"` |
+
+**Bold skills.** So the resume is quick to scan, the skills the posting lists under its preferred qualifications are set in bold wherever they appear in your summary, Core Skills, bullets and projects. Only the look changes: no word is added or moved, and bold text is read normally by applicant tracking systems. A skill inside a longer name stays plain ("GitHub" is not bolded inside "GitHub Copilot"). To change an existing application, edit the setting and run `jobpilot render "<folder>"`.
 
 **conditions**: which jobs are worth a resume
 

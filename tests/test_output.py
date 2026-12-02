@@ -76,3 +76,38 @@ def test_projects_section_is_written_between_experience_and_learning(jp, tmp_pat
     assert text.index("Professional Experience") < text.index("Projects") < text.index("Professional Development")
     assert "JobPilot" in jp._resume_text(data)
     assert jp.RESUME_PROMPT.count('"projects"') == 1 and "ONLY in the projects" in jp.RESUME_PROMPT
+
+
+def bold_words(path):
+    from docx import Document
+    return {r.text for p in Document(str(path)).paragraphs for r in p.runs if r.bold and p.style.name != "Heading 1"}
+
+
+def test_preferred_skills_are_bold_in_the_resume(jp, tmp_path):
+    from docx import Document
+    from conftest import load_fixture
+    data = jp.normalize_data(load_fixture("resume"))
+    data["summary"] = "QA engineer using Playwright, Docker and GitHub Actions; GitHub pull requests daily; GitHub Copilot."
+    data["skills"][0]["items"].append("GitHub Copilot")                                   # not what the posting asked for
+    req = data["job_requirements"]
+    req["tech_stack"] = ["Playwright", "Docker", "GitHub Actions", "GitHub", "Ansible"]
+    req["required_keywords"] = ["Playwright"]
+    req["required"] = [{"requirement": "3+ years of Playwright", "match": "Meets", "evidence": ""}]
+    req["preferred"] = [{"requirement": "Docker, GitHub Actions and Ansible experience", "match": "Partial", "evidence": ""},
+                        {"requirement": "Git, GitHub and/or Bitbucket", "match": "Meets", "evidence": ""}]
+    assert jp.bold_terms(data) == ["GitHub Actions", "Ansible", "Docker", "GitHub"]      # preferred only, longest first
+    path = tmp_path / "resume.docx"
+    jp.build_resume(data, path)
+    first = next(p for p in Document(str(path)).paragraphs if p.text.startswith("QA engineer using"))
+    assert first.text == data["summary"]                                                  # the words are unchanged
+    assert [r.text for r in first.runs if r.bold] == ["Docker", "GitHub Actions", "GitHub"]
+    assert "Playwright" not in [r.text for r in first.runs if r.bold]                     # required, not preferred
+
+    jp.SETTINGS["resume"] = {"bold_skills": "all"}
+    assert "Playwright" in jp.bold_terms(data)
+    jp.SETTINGS["resume"] = {"bold_skills": "required"}
+    assert jp.bold_terms(data) == ["Playwright"]
+    jp.SETTINGS["resume"] = {"bold_skills": "off"}
+    jp.build_resume(data, path)
+    first = next(p for p in Document(str(path)).paragraphs if p.text.startswith("QA engineer using"))
+    assert not any(r.bold for r in first.runs)
