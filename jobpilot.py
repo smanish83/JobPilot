@@ -3310,20 +3310,25 @@ def previous_applications(include_unlinked: bool = False):
     if tracker.exists():
         try:
             from openpyxl import load_workbook
-            ws = load_workbook(tracker)["Applications"]
-            col = {c.value: i + 1 for i, c in enumerate(ws[1])}
-            for r in range(2, ws.max_row + 1):
-                link = ws.cell(row=r, column=col["Job Link"])
-                key = job_key(link.hyperlink.target if link.hyperlink else str(link.value or ""))
-                if not key:
+            book = load_workbook(tracker)
+            # "Not Applied" holds resumes that were prepared but never sent; they still count as already seen
+            for sheet in ("Applications", "Not Applied"):
+                if sheet not in book.sheetnames:
                     continue
-                prepared = ws.cell(row=r, column=col["Applied Date"]).value
-                entry = seen.setdefault(key, {"folder": ws.cell(row=r, column=col["Folder"]).value or ""})
-                entry.update(company=ws.cell(row=r, column=col["Company"]).value or entry.get("company", ""),
-                             title=ws.cell(row=r, column=col["Job Title"]).value or entry.get("title", ""),
-                             date=str(prepared)[:10] if prepared else entry.get("date", ""),
-                             location=ws.cell(row=r, column=col["Location"]).value or entry.get("location", ""),
-                             status=ws.cell(row=r, column=col["Status"]).value or "")
+                ws = book[sheet]
+                col = {c.value: i + 1 for i, c in enumerate(ws[1])}
+                for r in range(2, ws.max_row + 1):
+                    link = ws.cell(row=r, column=col["Job Link"])
+                    key = job_key(link.hyperlink.target if link.hyperlink else str(link.value or ""))
+                    if not key:
+                        continue
+                    prepared = ws.cell(row=r, column=col["Applied Date"]).value
+                    entry = seen.setdefault(key, {"folder": ws.cell(row=r, column=col["Folder"]).value or ""})
+                    entry.update(company=ws.cell(row=r, column=col["Company"]).value or entry.get("company", ""),
+                                 title=ws.cell(row=r, column=col["Job Title"]).value or entry.get("title", ""),
+                                 date=str(prepared)[:10] if prepared else entry.get("date", ""),
+                                 location=ws.cell(row=r, column=col["Location"]).value or entry.get("location", ""),
+                                 status=ws.cell(row=r, column=col["Status"]).value or "")
         except Exception as err:  # never block a run because the tracker could not be read
             print(f"Note: could not read {tracker.name} for the duplicate check ({err}).")
     return (seen, unlinked) if include_unlinked else seen
