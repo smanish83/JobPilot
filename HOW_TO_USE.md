@@ -486,6 +486,14 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `jooble` | Another collector of many job boards and company sites, searched by distance around your area and for remote jobs. Needs a free key from jooble.org/api/about: set `jooble_api_key` |
 | `greenhouse`, `lever`, `ashby` | The careers pages of companies you name in `company_boards`, e.g. `"greenhouse": ["stripe"]` |
 
+**Links that lead somewhere else.** Some job boards pass a posting through to another site. When JobPilot opens a posting it follows the link, and the page's own Apply button, to see where they end up. The job is marked **Bad link** and left alone (no resume match, no application) when:
+
+- the link or its Apply button leads to a site on `blocked_sites` (`divulgavagas.com.br` is there to start with; add your own);
+- it leads to a site under another country's domain, such as `.com.br`, `.co.uk` or `.in` (`skip_foreign_sites`; two-letter endings that are used worldwide, like `.io`, `.co` and `.ai`, are listed in `country_domains_ok`);
+- it redirects to the front page of a different site instead of a job.
+
+A redirect to the employer's own career page is fine. Some boards (Himalayas is one) block automatic visits, so their pages cannot be opened and their links cannot be checked. Such a job is still matched against your resume from the board's feed and listed, but **no application is created**: open the link yourself, and if it is good run `jobpilot tailor` on it. Set `create_unverified` to `true` to have them created anyway.
+
 **Remote means remote.** A site's "remote" search can return hybrid and on-site jobs in other cities (LinkedIn's does). For a job outside your `local_area`, JobPilot reads the posting: it is kept only if the posting says the job is remote, or names an office in your area. "Hybrid, 3 days in Shakopee, MN", a posting that never mentions remote work, and "remote, but you must live within 70 miles of our offices" with no office near you are skipped, with the reason in `skipped_not_a_fit.csv`.
 
 **New sites reach you automatically.** When a JobPilot update adds a site, your own `sources` list gets it at the next search (the output says so). A site you then remove stays removed. **The Muse** closed its public job feed in 2026 and is taken out of your list.
@@ -509,6 +517,9 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `locations`, `remote_only` | `["United States"]`, `false` | Used only when `local_area.center` is empty |
 | `max_age_days` | `7` | Ignore older postings |
 | `sources` | all of the above | Which sites to search |
+| `blocked_sites` | `["divulgavagas.com.br"]` | A job whose link or Apply button leads to one of these sites is ignored |
+| `skip_foreign_sites`, `country_domains_ok` | `true`, `["us", "io", "co", ...]` | Ignore jobs that lead to a site under another country's domain; the list holds two-letter endings that are fine |
+| `create_unverified` | `false` | Create an application even when the posting page could not be opened to check its link |
 | `linkedin_pages` | `3` | Pages read per title and search on LinkedIn: 10 postings a page, newest first. More pages find more, take longer and meet LinkedIn's limit sooner |
 | `linkedin_delay_seconds`, `linkedin_retries` | `4`, `3` | Pause between two LinkedIn requests, and how often to wait and try again after a 429 |
 | `jooble_api_key` | `""` | Your free Jooble key; without it Jooble is skipped |

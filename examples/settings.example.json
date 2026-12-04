@@ -95,6 +95,10 @@
     "adzuna_app_key": "",
     "jooble_api_key": "",
     "linkedin_delay_seconds": 4,
+    "blocked_sites": ["divulgavagas.com.br"],
+    "skip_foreign_sites": true,
+    "country_domains_ok": ["us", "io", "co", "ai", "me", "tv", "ly", "gg", "so", "to", "sh", "fm", "cc"],
+    "create_unverified": false,
     "linkedin_pages": 3,
     "linkedin_retries": 3,
     "company_boards": {

@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.18.0"
+__version__ = "2.19.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -160,6 +160,12 @@ DEFAULT_SETTINGS = {
                          "Global", "Remote"],     # for remote boards: where the job may be done from
         "update_statuses_first": True,           # read your Gmail replies into the tracker before each search
         "verify_postings": True,                 # open each posting: still there? company looks genuine?
+        "blocked_sites": ["divulgavagas.com.br"],  # a job whose link or Apply button leads to one of these is ignored
+        "skip_foreign_sites": True,              # ...and so is one that leads to a site under another country's
+        "country_domains_ok": ["us", "io", "co", "ai", "me", "tv", "ly", "gg", "so", "to", "sh", "fm", "cc"],
+                                                 # domain (.com.br, .co.uk, .in ...); these two-letter endings are fine
+        "create_unverified": False,              # create an application when the posting page could not be opened
+                                                 # (some job boards block automatic visits) and only its feed was read
         "match_resume": True,                    # list a job only after it is matched against your resume
         "max_checks_per_run": 25,                # resume matches per search (one model call each)
         "auto_create": True,                     # create the applications for good matches

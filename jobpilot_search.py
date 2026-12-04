@@ -532,6 +532,8 @@ def keep(j: dict, cfg: dict, today: date) -> str | None:
         return "outside your area"
     if any(str(c).strip().lower() in j["company"].lower() for c in cfg["exclude_companies"] if str(c).strip()):
         return "excluded company"
+    if site_problem(j["url"], cfg):
+        return "blocked or non-U.S. site"
     return None
 
 
@@ -643,9 +645,82 @@ def company_check(j: dict, text: str) -> tuple[str, str]:
     return "OK", "no warning signs found"
 
 
+def site_of(url: str) -> str:
+    return (urlparse(str(url)).netloc or "").lower().split(":")[0].removeprefix("www.")
+
+
+def site_problem(url: str, cfg: dict | None = None) -> str:
+    """Why a link's site is not wanted, or "": a site on job_search.blocked_sites, or (skip_foreign_sites) a site
+    under another country's domain, such as .com.br or .co.uk."""
+    cfg = cfg or settings()
+    host = site_of(url)
+    if not host:
+        return ""
+    for blocked in cfg.get("blocked_sites") or []:
+        b = str(blocked).strip().lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").strip("/")
+        if b and (host == b or host.endswith("." + b)):
+            return f"goes to {host}, a site on your blocked list"
+    ending = host.rsplit(".", 1)[-1]
+    allowed = {str(d).strip().lower().lstrip(".") for d in cfg.get("country_domains_ok") or []}
+    if cfg.get("skip_foreign_sites", True) and len(ending) == 2 and ending.isalpha() and ending not in allowed:
+        return f"goes to {host}, a site outside the U.S. (.{ending})"
+    return ""
+
+
+_trail: dict[str, dict] = {}  # what opening a posting showed: {"final": where the link ended up, "apply": [links]}
+
+
+def link_problem(url: str, cfg: dict | None = None) -> str:
+    """Why a posting's link cannot be trusted, or "". Uses what fetch_posting saw: where the link ended up after
+    redirects, and where the page's own Apply links lead."""
+    cfg = cfg or settings()
+    bad = site_problem(url, cfg)
+    if bad:
+        return bad
+    seen = _trail.get(url) or {}
+    final = seen.get("final") or url
+    if site_of(final) != site_of(url):
+        bad = site_problem(final, cfg)
+        if bad:
+            return "the link redirects elsewhere: it " + bad
+        if (urlparse(final).path or "/").strip("/") == "":
+            return f"the link redirects to the front page of {site_of(final)}, not to a job"
+    problems = [p for p in (site_problem(a, cfg) for a in seen.get("apply") or []) if p]
+    if problems and len(problems) == len(seen.get("apply") or []):
+        return "its Apply link " + problems[0]
+    return ""
+
+
+def apply_links(html: str, page_url: str, requests) -> list[str]:
+    """Where the page's Apply buttons end up (up to 2 followed), for links that leave the page's own site."""
+    from urllib.parse import urljoin
+    from bs4 import BeautifulSoup
+    out, here = [], site_of(page_url)
+    try:
+        anchors = BeautifulSoup(html, "html.parser").find_all("a", href=True)
+    except Exception:
+        return out
+    for a in anchors:
+        href = urljoin(page_url, a["href"])
+        if not href.lower().startswith("http") or not re.search(r"\bapply\b", f"{a.get_text(' ')} {a['href']}", re.I):
+            continue
+        if site_of(href) == here and "apply" not in urlparse(href).path.lower():
+            continue
+        try:  # follow it: job boards hide the real address behind their own redirect
+            end = requests.get(href, headers=jp.HEADERS, timeout=15, allow_redirects=True).url
+        except Exception:
+            end = href
+        if site_of(end) != here and end not in out:
+            out.append(end)
+        if len(out) >= 2:
+            break
+    return out
+
+
 def fetch_posting(url: str) -> tuple[str, str]:
     """('open' | 'closed' | 'unknown', page text). Never asks you to paste anything."""
     import requests
+    _trail.pop(url, None)
     try:
         text = None
         if "linkedin.com" in url:
@@ -657,9 +732,11 @@ def fetch_posting(url: str) -> tuple[str, str]:
             response = requests.get(url, headers=jp.HEADERS, timeout=30, allow_redirects=True)
             if response.status_code in (404, 410):
                 return "closed", ""
+            _trail[url] = {"final": str(getattr(response, "url", "") or url), "apply": []}
             if not response.ok:
                 return "unknown", ""
             text = jp.html_to_text(response.text)
+            _trail[url]["apply"] = apply_links(response.text, _trail[url]["final"], requests)
     except Exception:
         return "unknown", ""
     low = text.lower()
@@ -671,8 +748,13 @@ def fetch_posting(url: str) -> tuple[str, str]:
 
 
 def verify(j: dict) -> None:
-    """Fills j['posting'] (Open / Closed / Could not check), j['company_check'] and j['text'] (the posting)."""
+    """Fills j['posting'] (Open / Closed / Could not check / Bad link), j['company_check'] and j['text']."""
     state, text = fetch_posting(j["url"])
+    j["link_problem"] = link_problem(j["url"])
+    if j["link_problem"]:
+        j["posting"], j["text"] = "Bad link", j["description"]
+        j["company_check"], j["company_why"] = "Not checked", ""
+        return
     if state != "open":
         for other in j["also_on"]:
             other_state, other_text = fetch_posting(other)
@@ -829,7 +911,7 @@ COLUMNS = [("Found", 17), ("Posted", 12), ("Age (days)", 9), ("Job Title", 38), 
            ("Found On", 18), ("Job Link", 14), ("Also Listed At", 16), ("Posting", 22), ("Company Check", 14),
            ("Company Check Details", 36), ("Action", 14), ("Fit %", 8), ("Details", 50), ("Pay (posting)", 20)]
 ACTION_COLORS = {"Created": "E3F4E8", "New": "FFF4D6", "Not a fit": "EEEEEE", "Skipped": "EEEEEE",
-                 "Closed": "FDE7E5", "Suspicious": "FDE7E5", "Failed": "FDE7E5", "Already done": "EEEEEE"}
+                 "Closed": "FDE7E5", "Bad link": "FDE7E5", "Suspicious": "FDE7E5", "Failed": "FDE7E5", "Already done": "EEEEEE"}
 
 
 MATCHED_ACTIONS = ("New", "Created")
@@ -988,7 +1070,9 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
         else:
             j["posting"], j["text"] = "Not checked", j["description"]
             j["company_check"], j["company_why"] = company_check(j, j["description"])
-        if j["posting"] == "Closed":
+        if j["posting"] == "Bad link":
+            j["action"], j["detail"] = "Bad link", j.get("link_problem") or "the link does not lead to the job"
+        elif j["posting"] == "Closed":
             j["action"], j["detail"] = "Closed", "the posting is gone or no longer taking applications"
         elif j["company_check"] == "Suspicious":
             j["action"], j["detail"] = "Suspicious", j["company_why"]
@@ -1029,7 +1113,12 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
     create = cfg["auto_create"] and not list_only
     cap = int(limit if limit is not None else cfg["max_applications_per_run"])
     ready = [j for j in waiting + new if j.get("action") == "New" and j["posting"].startswith("Open")
+             and (j["posting"] == "Open" or cfg.get("create_unverified"))
              and j.get("company_check") != "Suspicious" and len(j.get("text", "")) >= 400]
+    for j in waiting + new:  # matched from the site's feed, but its page (and so its link) could not be checked
+        if j.get("action") == "New" and j["posting"].startswith("Open (") and not cfg.get("create_unverified"):
+            j["detail"] = ("matches your resume, but the site blocks automatic visits, so its link was not checked: "
+                           "open it yourself, then run  jobpilot tailor \"<link or saved posting>\"")
     created = 0
     if create and ready:
         jp.check_api_key()

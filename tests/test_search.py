@@ -602,3 +602,100 @@ def test_linkedin_looks_back_only_as_far_as_needed(jp):
     assert js.linkedin_window(cfg, now) == 3 * 86400 + 43200                      # 3 days ago: back to then, plus a margin
     stamp.write_text((now - timedelta(days=30)).isoformat(), encoding="utf-8")
     assert js.linkedin_window(cfg, now) == 7 * 86400
+
+
+# --- links that lead somewhere else ------------------------------------------------------------------
+@pytest.mark.parametrize("url, problem", [
+    ("https://divulgavagas.com.br/vaga/123", "blocked list"),
+    ("https://www.divulgavagas.com.br/", "blocked list"),
+    ("https://careers.example.co.uk/jobs/9", "outside the U.S. (.uk)"),
+    ("https://vagas.exemplo.com.br/qa", "outside the U.S. (.br)"),
+    ("https://jobs.lever.co/acme/1", ""), ("https://4dayweek.io/job/x", ""), ("https://himalayas.app/x", ""),
+    ("https://www.linkedin.com/jobs/view/1", ""), ("https://boards.greenhouse.io/acme/jobs/1", ""),
+])
+def test_blocked_and_foreign_sites(jp, url, problem):
+    got = js.site_problem(url, js.settings())
+    assert (problem in got) if problem else got == ""
+
+
+def test_your_own_blocked_sites_and_switching_the_foreign_rule_off(jp):
+    configure(jp, job_search={"blocked_sites": ["spamjobs.com"], "skip_foreign_sites": False})
+    cfg = js.settings()
+    assert "blocked list" in js.site_problem("https://go.spamjobs.com/x", cfg)
+    assert js.site_problem("https://careers.example.co.uk/jobs/9", cfg) == ""
+
+
+class FakeRequests:
+    """Pages by address: (status, final address, html)."""
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def get(self, url, **kw):
+        self.asked.append(url)
+        status, final, html = self.pages[url]
+        return type("R", (), {"status_code": status, "ok": status == 200, "url": final, "text": html, "headers": {}})()
+
+
+def use_requests(monkeypatch, pages):
+    import requests
+    fake = FakeRequests(pages)
+    monkeypatch.setattr(requests, "get", fake.get)
+    return fake
+
+
+def test_link_that_redirects_to_a_blocked_or_foreign_site_is_a_bad_link(jp, monkeypatch):
+    use_requests(monkeypatch, {
+        "https://jobicy.com/jobs/1": (200, "https://divulgavagas.com.br/", "<p>Vagas de emprego</p>" + LONG),
+        "https://jobicy.com/jobs/2": (200, "https://empregos.exemplo.com.br/vaga/2", LONG),
+        "https://jobicy.com/jobs/3": (200, "https://www.otherboard.com/", LONG),
+        "https://jobicy.com/jobs/4": (200, "https://jobs.lever.co/acme/4", LONG)})
+    problems = {}
+    for n in (1, 2, 3, 4):
+        url = f"https://jobicy.com/jobs/{n}"
+        js.fetch_posting(url)
+        problems[n] = js.link_problem(url)
+    assert "blocked list" in problems[1] and "redirects" in problems[1]
+    assert "outside the U.S." in problems[2]
+    assert "front page of otherboard.com" in problems[3]
+    assert problems[4] == ""                                           # a redirect to the employer's own posting is fine
+
+
+def test_apply_button_that_leads_abroad_is_a_bad_link(jp, monkeypatch):
+    page = f'<h1>Senior SDET</h1><p>{LONG}</p><a href="/apply/77">Apply now</a><a href="/about">About</a>'
+    fake = use_requests(monkeypatch, {
+        "https://board.example.com/jobs/77": (200, "https://board.example.com/jobs/77", page),
+        "https://board.example.com/apply/77": (200, "https://divulgavagas.com.br/vaga/77", "x"),
+        "https://board.example.com/jobs/78": (200, "https://board.example.com/jobs/78", page.replace("77", "78")),
+        "https://board.example.com/apply/78": (200, "https://acme.wd5.myworkdayjobs.com/job/78", "x")})
+    assert js.fetch_posting("https://board.example.com/jobs/77")[0] == "open"
+    assert "Apply link goes to divulgavagas.com.br" in js.link_problem("https://board.example.com/jobs/77")
+    js.fetch_posting("https://board.example.com/jobs/78")
+    assert js.link_problem("https://board.example.com/jobs/78") == ""
+    assert "https://board.example.com/about" not in fake.asked          # only Apply links are followed
+
+
+def test_bad_link_job_is_not_matched_or_created(jp, sites, fake_model, monkeypatch):
+    data, pages = sites
+    url = "https://remotive.com/remote-jobs/qa/tae-3"
+    monkeypatch.setattr(js, "link_problem", lambda u, cfg=None: "the link redirects elsewhere: it goes to divulgavagas.com.br, "
+                        "a site on your blocked list" if u == url else "")
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["remotive"], "auto_create": True})
+    js.run_search()
+    rows = by_company()
+    assert rows["Fabrikam"]["action"] == "Bad link" and "divulgavagas" in rows["Fabrikam"]["detail"]
+    assert rows["Example Corp"]["action"] == "Created"
+
+
+def test_job_read_only_from_the_feed_is_listed_but_not_created(jp, sites, fake_model):
+    data, pages = sites
+    pages["https://remotive.com/remote-jobs/qa/senior-sdet-1"] = ("unknown", "")      # the site blocks automatic visits
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["remotive"], "auto_create": True})
+    js.run_search()
+    row = by_company()["Example Corp"]
+    assert row["action"] == "New" and "link was not checked" in row["detail"]
+    assert by_company()["Fabrikam"]["action"] == "Created"
+
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["remotive"], "auto_create": True,
+                              "create_unverified": True})
+    js.run_search()
+    assert by_company()["Example Corp"]["action"] == "Created"                       # your choice: create it anyway

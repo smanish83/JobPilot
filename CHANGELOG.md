@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.19.0 (2026-12-04)
+
+- **Links are checked for where they lead.** A posting whose link, or whose Apply button, ends up on a blocked site (`job_search.blocked_sites`, starting with `divulgavagas.com.br`), on a site under another country's domain (`skip_foreign_sites`), or on the front page of a different site is marked **Bad link** and ignored.
+- **No application without a checked page.** When a job board blocks automatic visits, the job is still matched from the board's feed and listed, but no application is created until you have opened the link yourself (`create_unverified` turns this off).
+
 ## 2.18.0 (2026-12-02)
 
 - **Preferred skills in bold.** The skills a posting lists under its preferred qualifications are set in bold wherever they appear in the resume (summary, Core Skills, bullets, projects), so it is easier to scan. Nothing is added or reworded. `resume.bold_skills` chooses `"preferred"` (default), `"required"`, `"all"` or `"off"`.
