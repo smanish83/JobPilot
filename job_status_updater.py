@@ -17,6 +17,11 @@ rejections, interview invites, assessments), and updates Job_Application_Tracker
   * "Email Log" tab       - every email that was read, what it was classified as,
     and which tracker row it was matched to (or why it was not matched)
 
+  * "Not Applied" tab     - resumes that were prepared but never sent (Status still "Prepared", no
+    application email, 7+ days old). They are MOVED off the Applications tab so every count there
+    means "sent", and their folders are moved from applications\\ to not_applied\\. Change the
+    Status on that tab (or let a confirmation email arrive) and the next run moves them back.
+
 It never deletes anything. Already-processed emails are skipped (Message-ID is
 kept in the Email Log), so you can run it as often as you like.
 
@@ -36,6 +41,11 @@ RUN MANUALLY
      python job_status_updater.py                  # last 30 days (or since the last run)
      python job_status_updater.py --dry-run        # show what would change, write nothing
      python job_status_updater.py --since 2026-10-01
+     python job_status_updater.py --reconcile      # only sort Applications / Not Applied (no Gmail needed)
+     python job_status_updater.py --reconcile --dry-run   # preview the move, change nothing
+     python job_status_updater.py --grace-days 14  # days a Prepared resume may wait before it counts as not applied
+     python job_status_updater.py --no-reconcile   # skip the Not Applied step this run
+     python job_status_updater.py --no-move-folders  # sort the tabs but leave the folders where they are
      python job_status_updater.py --tracker "C:\\path\\Job_Application_Tracker.xlsx"
 
 RUN AUTOMATICALLY (daily 8:00 AM via Windows Task Scheduler)
@@ -518,7 +528,7 @@ def ensure_response_sheet(wb):
     ws["A2"].font = Font(name="Arial", italic=True, size=9, color="555555")
     rng = lambda col: f"${col}${R0}:${col}${last}"
     stats = [
-        ("Applications tracked", f"=COUNTA(Applications!$B$2:$B$1000)"),
+        ("Applications sent (not Prepared)", '=COUNTA(Applications!$B$2:$B$1000)-COUNTIF(Applications!$T$2:$T$1000,"Prepared")'),
         ("  with an application-confirmation email", f'=COUNTIF({rng("E")},"Email confirmation")'),
         ("Companies that have responded (any kind)", f"=COUNT({rng('H')})+COUNTIF({rng('H')},\"n/a*\")"),
         ("  response rate (of tracked applications)", "=IFERROR(B6/B4,0)"),
@@ -645,6 +655,18 @@ def process_mails(wb, mails: list[Mail], today: date | None = None, dry_run=Fals
             stats["skipped_other"] += 1
             continue
         match = match_mail(m, rows)
+        if not match.rows and NA_SHEET in wb.sheetnames and m.category not in ("INTERVIEW_CANCELLED",):
+            na_match = match_mail(m, load_rows(wb[NA_SHEET]))   # a late email for a job filed as "not applied"
+            if na_match.rows and na_match.confidence in ("High", "Medium"):
+                if dry_run:
+                    log(f"[restore] {m.when.astimezone(CHI):%m/%d} {m.category:<19} would move back from {NA_SHEET}: "
+                        f"{na_match.rows[0].company} - {na_match.rows[0].title[:40]}")
+                else:
+                    restore_rows_to_applications(wb, [x.n for x in na_match.rows], today, f"email received ({m.category.lower()})")
+                    log(f"[restore] {m.when.astimezone(CHI):%m/%d} {m.category:<19} moved back from {NA_SHEET}: "
+                        f"{na_match.rows[0].company} - {na_match.rows[0].title[:40]}")
+                    rows = load_rows(ws)
+                    match = match_mail(m, rows)
         if m.force_rows:
             match = Match([r for r in rows if r.n in m.force_rows], "Medium", m.force_note or "Matched manually")
         if match.rows:
@@ -663,6 +685,363 @@ def process_mails(wb, mails: list[Mail], today: date | None = None, dry_run=Fals
         apply_status_colors(ws)
         ensure_color_legend(wb)
         wb.calculation.fullCalcOnLoad = True
+    return stats
+
+
+# =========================================================================================
+# 3b. NOT APPLIED  -  resumes that were prepared but never sent
+# =========================================================================================
+# A resume belongs on the "Not applied" tab when ALL of these are true:
+#   * Status is still "Prepared" (you never changed it)       * no Date Applied
+#   * no application-confirmation email, reply or rejection  * it was prepared at least NA_GRACE_DAYS ago
+#   * the Notes do not say "Needs review" (a related email exists - check it by hand)
+# Those rows are MOVED (not deleted) from "Applications" to the "Not Applied" tab and their folder is moved
+# from  applications\  to  not_applied\.  Change the Status on the Not Applied tab to anything but
+# "Prepared" (or let a confirmation email arrive) and the next run moves the row and folder back.
+NA_SHEET = "Not Applied"
+APPS_DIR, NA_DIR = "applications", "not_applied"   # folders next to the tracker
+NA_GRACE_DAYS = 7          # a Prepared resume younger than this may still be about to be sent
+LAST_COL = 38              # last tracker column (Rejected via)
+C_FOLDER, C_RESUME, C_OVERRIDE = 18, 19, 36
+C_MOVED, C_WHY = 39, 40    # extra columns on the Not Applied tab
+STALE_NA_NOTE = "Not applied - no application confirmation"   # old auto-note that struck rows through
+
+
+def _bump_row(formula: str, old: int, new: int) -> str:
+    """Re-point same-row references (U2 -> U7) when a row moves; absolute references are left alone."""
+    return re.sub(rf"(?<![$\w])([A-Z]{{1,3}}){old}(?!\d)", rf"\g<1>{new}", formula)
+
+
+def _copy_row(src, n: int, dst, m: int):
+    from copy import copy
+    for c in range(1, LAST_COL + 1):
+        s, d = src.cell(n, c), dst.cell(m, c)
+        v = s.value
+        if isinstance(v, str) and v.startswith("=") and (src is not dst or n != m):
+            v = _bump_row(v, n, m)
+        d.value = v
+        d._style = copy(s._style)
+        d.hyperlink = None
+        if s.hyperlink is not None:
+            d.hyperlink = s.hyperlink.target or s.hyperlink.location
+    dst.row_dimensions[m].height = src.row_dimensions[n].height
+
+
+def _clear_row(ws, n: int, last_col: int = C_WHY):
+    from openpyxl.styles.cell_style import StyleArray
+    for c in range(1, last_col + 1):
+        cell = ws.cell(n, c)
+        cell.value = None
+        cell.hyperlink = None
+        cell._style = StyleArray()
+    ws.row_dimensions[n].height = None
+
+
+def _compact(ws, keep: list[int]) -> dict:
+    """Keep only these rows (in order), packed upward from row 2. Returns {old row: new row}."""
+    mapping = {}
+    old_last = ws.max_row
+    for new, old in enumerate(keep, start=2):
+        if new != old:
+            _copy_row(ws, old, ws, new)
+        mapping[old] = new
+    for n in range(len(keep) + 2, old_last + 1):
+        _clear_row(ws, n)
+    return mapping
+
+
+def _next_row(ws) -> int:
+    last = 1
+    for n in range(2, ws.max_row + 1):
+        if ws.cell(n, C_COMPANY).value:
+            last = n
+    return last + 1
+
+
+def _as_date(v):
+    return v.date() if isinstance(v, datetime) else v
+
+
+def _has_evidence(ws, n: int) -> bool:
+    """Any sign the application was actually sent or answered."""
+    return any(ws.cell(n, c).value not in (None, "") for c in (C_DATE_APPLIED, C_CONF, C_FIRST, C_RTYPE, C_REJ, C_OVERRIDE))
+
+
+def _status(ws, n: int) -> str:
+    return str(ws.cell(n, C_STATUS).value or "Prepared").strip() or "Prepared"
+
+
+def ensure_na_sheet(wb):
+    from copy import copy
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+    apps = wb[APPS]
+    if NA_SHEET in wb.sheetnames:
+        ws = wb[NA_SHEET]
+    else:
+        ws = wb.create_sheet(NA_SHEET, index=wb.sheetnames.index(APPS) + 1)
+        ws.sheet_properties.tabColor = "A6A6A6"
+    for c in range(1, LAST_COL + 1):
+        ws.cell(1, c).value = apps.cell(1, c).value
+        ws.cell(1, c)._style = copy(apps.cell(1, c)._style)
+        letter = get_column_letter(c)
+        if apps.column_dimensions[letter].width:
+            ws.column_dimensions[letter].width = apps.column_dimensions[letter].width
+    for c, head, width in ((C_MOVED, "Moved to Not Applied", 14), (C_WHY, "Why it is here", 52)):
+        cell = ws.cell(1, c, head)
+        cell.font = Font(name="Arial", bold=True, color="FFFFFF", size=10)
+        cell.fill = PatternFill("solid", fgColor="595959")
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+        ws.column_dimensions[get_column_letter(c)].width = width
+    ws.row_dimensions[1].height = apps.row_dimensions[1].height or 32
+    ws.freeze_panes = "D2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(C_WHY)}1000"
+    if not ws.data_validations.dataValidation:
+        statuses = "Prepared,Applied,Recruiter Screen,Technical Interview,Final Interview,Offer,Rejected,Withdrawn,No Response"
+        dv = DataValidation(type="list", formula1=f'"{statuses}"', allow_blank=True)
+        dv.add("T2:T1000")
+        ws.add_data_validation(dv)
+    return ws
+
+
+def _retarget(ws, n: int, old: str, new: str):
+    """Point the Folder / Resume hyperlinks of one row at applications\\ or not_applied\\."""
+    for c in (C_FOLDER, C_RESUME):
+        cell = ws.cell(n, c)
+        if cell.hyperlink is not None and cell.hyperlink.target:
+            target = cell.hyperlink.target
+            if target.replace("\\", "/").startswith(old + "/"):
+                from copy import copy
+                label, font = cell.value, copy(cell.font)
+                cell.hyperlink = new + target.replace("\\", "/")[len(old):]
+                cell.value, cell.font = label, font
+
+
+def _unstrike(ws, n: int):
+    from copy import copy
+    for c in range(1, LAST_COL + 1):
+        cell = ws.cell(n, c)
+        if cell.font and cell.font.strike:
+            f = copy(cell.font)
+            f.strike = False
+            cell.font = f
+
+
+def _drop_stale_note(ws, n: int):
+    note = ws.cell(n, C_NOTES).value
+    if note and STALE_NA_NOTE in str(note):
+        kept = [ln for ln in str(note).split("\n") if STALE_NA_NOTE not in ln]
+        ws.cell(n, C_NOTES).value = "\n".join(kept) or None
+
+
+def fix_stale_flags(apps, dry_run: bool) -> list[int]:
+    """Rows that were struck through as 'not applied' but have a real status / reply (Applied, Rejected, interview...)."""
+    fixed = []
+    for n in range(2, apps.max_row + 1):
+        if not apps.cell(n, C_COMPANY).value:
+            continue
+        struck = any(apps.cell(n, c).font.strike for c in (1, 2, 3))
+        stale = STALE_NA_NOTE in str(apps.cell(n, C_NOTES).value or "")
+        if (struck or stale) and (_status(apps, n) != "Prepared" or _has_evidence(apps, n)):
+            fixed.append(n)
+            if not dry_run:
+                _unstrike(apps, n)
+                _drop_stale_note(apps, n)
+    return fixed
+
+
+def find_not_applied(apps, today: date, grace: int) -> list[int]:
+    out = []
+    for n in range(2, apps.max_row + 1):
+        if not apps.cell(n, C_COMPANY).value or _status(apps, n) != "Prepared" or _has_evidence(apps, n):
+            continue
+        if "Needs review" in str(apps.cell(n, C_NOTES).value or ""):
+            continue
+        d = _as_date(apps.cell(n, C_DATE).value)
+        if d is not None and (today - d).days < grace:
+            continue
+        out.append(n)
+    return out
+
+
+def find_restorable(na) -> list[int]:
+    """Rows on the Not Applied tab that are no longer 'not applied' (you changed the Status, or an email arrived)."""
+    return [n for n in range(2, na.max_row + 1)
+            if na.cell(n, C_COMPANY).value and (_status(na, n) != "Prepared" or _has_evidence(na, n))]
+
+
+def _print_table(headers, rows, log=print):
+    if not rows:
+        return
+    widths = [min(max(len(str(h)), *(len(str(r[i])) for r in rows)), 46) for i, h in enumerate(headers)]
+    line = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+    fmt = lambda r: "| " + " | ".join(str(v)[:w].ljust(w) for v, w in zip(r, widths)) + " |"
+    log(line); log(fmt(headers)); log(line)
+    for r in rows:
+        log(fmt(r))
+    log(line)
+
+
+def move_rows_to_not_applied(wb, rows: list[int], today: date, why: str) -> dict:
+    apps, na = wb[APPS], ensure_na_sheet(wb)
+    for n in rows:
+        dst = _next_row(na)
+        _copy_row(apps, n, na, dst)
+        _unstrike(na, dst); _drop_stale_note(na, dst)
+        _retarget(na, dst, APPS_DIR, NA_DIR)
+        na.cell(dst, C_MOVED, today).number_format = "yyyy-mm-dd"
+        na.cell(dst, C_WHY, why)
+        old = na.cell(dst, C_NOTES).value
+        line = f"[auto {today:%Y-%m-%d}] Moved to Not Applied: {why}"
+        na.cell(dst, C_NOTES, f"{old}\n{line}" if old else line)
+        for c in (C_MOVED, C_WHY):
+            from openpyxl.styles import Alignment, Font
+            na.cell(dst, c).font = Font(name="Arial", size=10)
+            na.cell(dst, c).alignment = Alignment(vertical="top", wrap_text=c == C_WHY)
+    keep = [n for n in range(2, apps.max_row + 1) if apps.cell(n, C_COMPANY).value and n not in set(rows)]
+    return _compact(apps, keep)
+
+
+def restore_rows_to_applications(wb, rows: list[int], today: date, why: str) -> dict:
+    apps, na = wb[APPS], wb[NA_SHEET]
+    for n in rows:
+        dst = _next_row(apps)
+        _copy_row(na, n, apps, dst)
+        _retarget(apps, dst, NA_DIR, APPS_DIR)
+        old = apps.cell(dst, C_NOTES).value
+        line = f"[auto {today:%Y-%m-%d}] Moved back from Not Applied: {why}"
+        apps.cell(dst, C_NOTES, f"{old}\n{line}" if old else line)
+    keep = [n for n in range(2, na.max_row + 1) if na.cell(n, C_COMPANY).value and n not in set(rows)]
+    _compact(na, keep)
+    return {}
+
+
+def remap_row_numbers(wb, mapping: dict):
+    """Applications rows shifted up: keep the Email Log 'Tracker row(s)' and the Chart Data row lists pointing at the same jobs.
+    (A moved row is written without digits so jobpilot followups cannot mistake it for another row.)"""
+    if not mapping:
+        return
+    if "Email Log" in wb.sheetnames:
+        lg = wb["Email Log"]
+        for r in range(2, lg.max_row + 1):
+            v = lg.cell(r, 5).value
+            if v in (None, "", "-"):
+                continue
+            parts = []
+            for p in str(v).split(","):
+                p = p.strip()
+                if p.isdigit():
+                    new = mapping.get(int(p))
+                    parts.append(str(new) if new else "n/a (on Not Applied tab)")
+                else:
+                    parts.append(p)
+            lg.cell(r, 5).value = ", ".join(parts)
+    if "Chart Data" in wb.sheetnames:
+        cd = wb["Chart Data"]
+        for col in (9, 15, 21):
+            for r in range(3, cd.max_row + 1):
+                v = cd.cell(r, col).value
+                if isinstance(v, int) and v in mapping:
+                    cd.cell(r, col).value = mapping[v]
+
+
+def fix_summary(wb):
+    """Summary counts: resumes created vs applications actually sent vs not applied."""
+    if "Summary" not in wb.sheetnames:
+        return
+    ws = wb["Summary"]
+    ws["A3"] = "Resumes created (all)"
+    ws["B3"] = "=COUNTA(Applications!$B$2:$B$1000)+B19"
+    ws["A4"] = "Applications sent (applied, replies, interviews, rejections)"
+    ws["B4"] = "=COUNTA(Applications!$B$2:$B$1000)-B10"
+    ws["A10"] = "Prepared, not sent yet (waiting or needs review)"
+    ws["B10"] = '=COUNTIFS(Applications!$T$2:$T$1000,"Prepared",Applications!$AJ$2:$AJ$1000,"<>Rejected")'
+    ws["A19"] = "Not applied (moved to the Not Applied tab)"
+    ws["B19"] = f"=COUNTA('{NA_SHEET}'!$B$2:$B$1000)"
+    ws.column_dimensions["A"].width = max(ws.column_dimensions["A"].width or 0, 52)
+    if "How to use" in wb.sheetnames:
+        from openpyxl.styles import Alignment, Font
+        hw = wb["How to use"]
+        if not any(str(hw.cell(r, 1).value or "").startswith("Not Applied tab") for r in range(1, hw.max_row + 1)):
+            c = hw.cell(hw.max_row + 2, 1, f"Not Applied tab: resumes still 'Prepared' with no application email or reply after {NA_GRACE_DAYS}+ days are moved "
+                        f"there (with their folder, to not_applied\\) so the Applications counts mean 'sent'. Set the Status on that tab to "
+                        f"Applied (or let a confirmation email arrive) and the next run moves the row and folder back.")
+            c.font, c.alignment = Font(name="Arial", size=10), Alignment(wrap_text=True)
+
+
+def reconcile(wb, today: date | None = None, grace: int = NA_GRACE_DAYS, dry_run: bool = False, log=print) -> dict:
+    """Move never-applied resumes to the Not Applied tab (and bring back any that were applied after all)."""
+    today = today or datetime.now(CHI).date()
+    apps = wb[APPS]
+    stale = fix_stale_flags(apps, dry_run)
+    na = ensure_na_sheet(wb)
+    back = find_restorable(na)
+    out = find_not_applied(apps, today, grace)
+    show = lambda ws, rr: [(n, ws.cell(n, C_COMPANY).value, ws.cell(n, C_TITLE).value,
+                            (_as_date(ws.cell(n, C_DATE).value) or ""), _status(ws, n)) for n in rr]
+    if stale:
+        log(f"\nNo longer flagged 'not applied' (they have a real status / reply): {len(stale)} rows")
+        _print_table(["Row", "Company", "Job title", "Prepared", "Status"], show(apps, stale), log)
+    if out:
+        log(f"\n{'Would move' if dry_run else 'Moving'} to '{NA_SHEET}' (Prepared {grace}+ days ago, never applied): {len(out)} rows")
+        _print_table(["Row", "Company", "Job title", "Prepared", "Status"], show(apps, out), log)
+    if back:
+        log(f"\n{'Would move' if dry_run else 'Moving'} back to '{APPS}' (status changed or reply found): {len(back)} rows")
+        _print_table(["Row", "Company", "Job title", "Prepared", "Status"], show(na, back), log)
+    stats = {"unflagged": len(stale), "moved_out": len(out), "moved_back": len(back)}
+    if dry_run:
+        return stats
+    mapping = {}
+    if back:
+        restore_rows_to_applications(wb, back, today, "status changed or a reply arrived")
+    if out:
+        mapping = move_rows_to_not_applied(wb, out, today,
+                                           f"still 'Prepared' with no application email or reply after {grace}+ days")
+    remap_row_numbers(wb, mapping)
+    fix_summary(wb)
+    if "Response Times" in wb.sheetnames:
+        ensure_response_sheet(wb)
+    apply_status_colors(apps)
+    wb.calculation.fullCalcOnLoad = True
+    return stats
+
+
+def sync_folders(wb, base: Path, dry_run: bool = False, log=print) -> dict:
+    """Make the folders match the tabs: applications\\<folder> for the Applications tab, not_applied\\<folder> for Not Applied.
+    Safe to repeat; a folder that cannot be moved (open in Word, say) is retried on the next run."""
+    import shutil
+    stats = {"moved_to_not_applied": 0, "moved_back": 0, "failed": 0, "missing": 0}
+    rows = []
+    for ws, want, other in ((wb[NA_SHEET] if NA_SHEET in wb.sheetnames else None, NA_DIR, APPS_DIR), (wb[APPS], APPS_DIR, NA_DIR)):
+        if ws is None:
+            continue
+        for n in range(2, ws.max_row + 1):
+            folder = ws.cell(n, C_FOLDER).value
+            if not ws.cell(n, C_COMPANY).value or not folder:
+                continue
+            here, there = base / want / str(folder), base / other / str(folder)
+            if here.exists():
+                continue
+            if not there.exists():
+                if want == NA_DIR:
+                    stats["missing"] += 1
+                continue
+            action = "to not_applied" if want == NA_DIR else "back to applications"
+            if dry_run:
+                rows.append((ws.cell(n, C_COMPANY).value, folder, action, "would move"))
+                continue
+            try:
+                here.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(there), str(here))
+                stats["moved_to_not_applied" if want == NA_DIR else "moved_back"] += 1
+                rows.append((ws.cell(n, C_COMPANY).value, folder, action, "moved"))
+            except OSError as err:
+                stats["failed"] += 1
+                rows.append((ws.cell(n, C_COMPANY).value, folder, action, f"FAILED: {err.strerror or err}"))
+    if rows:
+        log("\nFolders:")
+        _print_table(["Company", "Folder", "Move", "Result"], rows, log)
     return stats
 
 
@@ -741,6 +1120,12 @@ def main():
     ap.add_argument("--since", help="YYYY-MM-DD (default: day of the last logged email, else 30 days ago)")
     ap.add_argument("--dry-run", action="store_true", help="show what would change; write nothing")
     ap.add_argument("--recolor", action="store_true", help="only re-apply the row colours (no Gmail needed)")
+    ap.add_argument("--reconcile", action="store_true",
+                    help="only sort Applications / Not Applied and move folders (no Gmail needed)")
+    ap.add_argument("--no-reconcile", action="store_true", help="skip the Not Applied step")
+    ap.add_argument("--grace-days", type=int, default=NA_GRACE_DAYS,
+                    help=f"a Prepared resume younger than this is not 'not applied' yet (default {NA_GRACE_DAYS})")
+    ap.add_argument("--no-move-folders", action="store_true", help=f"do not move folders between {APPS_DIR}\\ and {NA_DIR}\\")
     ap.add_argument("--install-schedule", metavar="HH:MM", help="create a daily Windows scheduled task")
     a = ap.parse_args()
     if a.install_schedule:
@@ -756,6 +1141,23 @@ def main():
             wb.save(dest); return print("Row colours applied. Saved", dest)
         except PermissionError:
             sys.exit(f"Could not save {dest.name}: it is open in Excel. Close it and run again (or use --out).")
+    if a.reconcile:
+        from openpyxl import load_workbook
+        wb = load_workbook(path)
+        stats = reconcile(wb, grace=a.grace_days, dry_run=a.dry_run)
+        folders = sync_folders(wb, path.parent, dry_run=True) if a.dry_run else {}
+        print(stats)
+        if a.dry_run:
+            return print("Dry run - nothing saved, no folder moved.")
+        dest = Path(a.out) if a.out else path
+        try:
+            wb.save(dest)
+        except PermissionError:
+            sys.exit(f"Could not save {dest.name}: it is open in Excel. Close it and run again (or use --out).")
+        print("Saved", dest)
+        if not a.no_move_folders:
+            print(sync_folders(wb, path.parent))
+        return
     address, pw = os.environ.get("JOBSTATUS_GMAIL_ADDRESS"), os.environ.get("JOBSTATUS_GMAIL_APP_PASSWORD")
     if not (address and pw):
         sys.exit("Set JOBSTATUS_GMAIL_ADDRESS and JOBSTATUS_GMAIL_APP_PASSWORD first (see the top of this file).")
@@ -771,14 +1173,18 @@ def main():
     mails = fetch_mails(address, pw, since)
     stats = process_mails(wb, mails, dry_run=a.dry_run)
     print(stats)
+    if not a.no_reconcile:
+        print(reconcile(wb, grace=a.grace_days, dry_run=a.dry_run))
     if a.dry_run:
-        return print("Dry run - nothing saved.")
+        return print("Dry run - nothing saved, no folder moved.")
     dest = Path(a.out) if a.out else path
     try:
         wb.save(dest)
         print("Saved", dest)
     except PermissionError:
         sys.exit(f"Could not save {dest.name}: it is open in Excel. Close it and run again.")
+    if not a.no_reconcile and not a.no_move_folders:     # only after the save worked, so tabs and folders agree
+        print(sync_folders(wb, path.parent))
 
 
 if __name__ == "__main__":
