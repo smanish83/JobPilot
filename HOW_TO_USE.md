@@ -42,6 +42,7 @@ Everything the window does is a normal JobPilot command, so the documents, track
 | Command | What it does |
 |---|---|
 | `jobpilot status` | Updates the tracker from your Gmail replies: rejections, interviews, confirmations (see section 13) |
+| `jobpilot cleanup` | Deep tidy-up: reads your email again into the tracker, sets unused resumes aside, starts the job search list again from now (see section 13) |
 | `jobpilot followups` | Writes follow-up emails for interviews and applications waiting on a recruiter, into `Job_Followup_Emails.xlsx` (see section 13) |
 | `jobpilot search` | Finds new jobs on several sites, lists them in Excel and creates applications (see section 16) |
 | `jobpilot ui` | Opens the JobPilot window in your browser (see section 2) |
@@ -310,6 +311,8 @@ Jobs skipped by a condition are listed in `applications\skipped_not_a_fit.csv` w
 
 **study_material**: study guide and interview Q&A, only when you want them. See section 11.
 
+**cleanup**: how far back email is read and which steps `jobpilot cleanup` runs (`mail_since_days`, `not_applied_after_days`, `move_untracked_folders`, `archive_search`, `tidy_backups`). See section 13.
+
 **followups**: when a waiting application gets a follow-up email and how it is signed (`after_days`, `applied_after_days`, `your_name`, `your_phone`), and extra choices for the Action column (`actions`). See section 13.
 
 **Older settings files** (version 2.3 and earlier) are upgraded automatically the next time you run `jobpilot settings`: your values are kept, the new options are added, and the old file is saved as `settings.json.bak`.
@@ -419,6 +422,22 @@ Google's own page on app passwords: https://support.google.com/accounts/answer/1
 | `jobpilot status --recolor` | Only re-apply the row colors |
 
 **Before every job search.** `jobpilot search` runs this update first (setting `job_search.update_statuses_first`), so the search always works from your current application history. If Gmail isn't set up, or the tracker is open in Excel, the search says so and carries on. `jobpilot search --no-status-update` skips it once. In the window, use **Update statuses from email** on the Applications tab.
+
+### Cleanup
+
+`jobpilot cleanup` tidies the whole job hunt in one go. **Nothing is deleted**: everything is moved or archived. Run `jobpilot cleanup --dry-run` first to see the plan without changing anything. Close the tracker and `Job_Search_Results.xlsx` in Excel before you run it.
+
+| Step | What happens |
+|---|---|
+| 1. Backup | The tracker is copied to `Backup\Job_Application_Tracker_<date>_<time>.xlsx` |
+| 2. Email | Your Gmail is read again for the last 120 days (`cleanup.mail_since_days`): application confirmations, rejections and interview invites update the tracker |
+| 3. Not applied | A resume that was prepared but shows no sign of being sent after 7 days (`not_applied_after_days`) moves to the tracker's **Not Applied** tab, and its folder from `applications\` to `not_applied\`. It moves back by itself when a confirmation or reply turns up |
+| 4. Unknown folders | Application folders that have no row in the tracker move to `not_applied\_untracked\` |
+| 5. Job search | The search history and `Job_Search_Results.xlsx` are archived in `applications\_search\archive\` and started again, empty |
+| 6. Starting point | The date and time are saved. The next `jobpilot search` only takes jobs **posted from that day on**, and says so when it starts |
+| 7. Odds and ends | Stray `*.bak` files move into `Backup\`, and the follow-up emails file is refreshed |
+
+Without Gmail set up, or with `--no-mail`, steps 3 to 7 still run. Jobs you already have in the tracker are never created twice, cleanup or not. To undo: move a folder back, or copy an archived file back to its place. In the window: **Cleanup: show plan** and **Deep cleanup** on the Applications tab. The `cleanup` settings can switch off steps 4, 5 and 7 (`move_untracked_folders`, `archive_search`, `tidy_backups`).
 
 ### Follow-up emails
 

@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.19.0"
+__version__ = "2.20.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -133,6 +133,13 @@ DEFAULT_SETTINGS = {
         "your_name": "",                 # signature ("" = the name on your resume)
         "your_phone": "",                # added under your name ("" = none)
         "actions": [],                   # extra choices for the Action column, besides the built-in ones
+    },
+    "cleanup": {                         # used by  jobpilot cleanup
+        "mail_since_days": 120,          # how far back your email is read again
+        "not_applied_after_days": 7,     # a prepared resume with no sign of being sent for this long is "not applied"
+        "move_untracked_folders": True,  # application folders the tracker does not list go to not_applied\_untracked
+        "archive_search": True,          # archive the job-search list and start a fresh one
+        "tidy_backups": True,            # move stray *.bak files into Backup\
     },
     "job_search": {                      # used by  jobpilot search
         "titles": ["Senior SDET", "QA Automation Engineer", "Software Engineer in Test"],  # what to search for
@@ -3905,13 +3912,14 @@ def gmail_ready() -> bool:
     return bool(os.environ.get("JOBSTATUS_GMAIL_ADDRESS") and os.environ.get("JOBSTATUS_GMAIL_APP_PASSWORD"))
 
 
-def run_status_update(extra: list[str] | None = None, quiet_when_not_set_up: bool = False) -> bool:
+def run_status_update(extra: list[str] | None = None, quiet_when_not_set_up: bool = False, timeout: int = 600) -> bool:
     """Update the tracker from your Gmail replies (job_status_updater.py). True when it ran and saved."""
     import subprocess
     script = status_updater_path()
     tracker = OUTPUT_DIR.resolve().parent / TRACKER_NAME
     extra = list(extra or [])
-    needs_gmail = "--recolor" not in extra and not any(a.startswith("--install-schedule") for a in extra)
+    needs_gmail = ("--recolor" not in extra and "--reconcile" not in extra
+                   and not any(a.startswith("--install-schedule") for a in extra))
     if not script.exists():
         print("Status update skipped: job_status_updater.py is not next to jobpilot.py.")
         return False
@@ -3928,7 +3936,7 @@ def run_status_update(extra: list[str] | None = None, quiet_when_not_set_up: boo
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     try:
         done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=600, env=env)
+                              timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError) as err:
         print(f"Status update did not finish ({err}).")
         return False
@@ -3967,6 +3975,13 @@ def cmd_followups(args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import jobpilot_followups
     jobpilot_followups.cmd_followups(args)
+
+
+def cmd_cleanup(args):
+    """Deep tidy-up: re-read email into the tracker, set unused resumes aside, start the job search list again."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import jobpilot_cleanup
+    jobpilot_cleanup.cmd_cleanup(args)
 
 
 def cmd_search(args):
@@ -4064,6 +4079,12 @@ def main():
     p_follow.add_argument("--no-status-update", action="store_true",
                           help="Don't read your email replies into the tracker first")
     p_follow.set_defaults(func=cmd_followups)
+
+    p_clean = sub.add_parser("cleanup", help="Deep tidy-up: email into the tracker, unused resumes set aside, "
+                                              "job search list started again")
+    p_clean.add_argument("--dry-run", action="store_true", help="Show what would be done; change nothing")
+    p_clean.add_argument("--no-mail", action="store_true", help="Don't read your email (everything else is still done)")
+    p_clean.set_defaults(func=cmd_cleanup)
 
     p_ui = sub.add_parser("ui", help="Open the JobPilot window in your browser (runs on this computer only)")
     p_ui.add_argument("--port", type=int, default=8765, help="Port for the local page (default 8765)")

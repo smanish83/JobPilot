@@ -62,6 +62,13 @@
     "your_phone": "",
     "actions": []
   },
+  "cleanup": {
+    "mail_since_days": 120,
+    "not_applied_after_days": 7,
+    "move_untracked_folders": true,
+    "archive_search": true,
+    "tidy_backups": true
+  },
   "job_search": {
     "titles": [
       "Senior SDET",

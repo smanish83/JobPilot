@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import jobpilot as jp
 
 SCRIPT = Path(jp.__file__).resolve()
-ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status", "followups"}
+ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status", "followups", "cleanup"}
 MAX_BODY = 2_000_000  # bytes; a pasted job description is far smaller
 
 
@@ -224,6 +224,9 @@ def build_command(request: dict) -> list[str]:
     elif command == "search":
         if request.get("list_only"):
             argv.append("--list-only")
+    elif command == "cleanup":
+        if request.get("dry_run"):
+            argv.append("--dry-run")
     elif command == "study":
         folder = str(request.get("folder") or "")
         if not _safe_folder(folder):
@@ -541,6 +544,8 @@ legend { font-weight: 700; padding: 0 6px; }
       <button class="secondary" id="track">Rebuild tracker</button>
       <button class="secondary" id="status-update" title="Reads replies in your Gmail: confirmations, rejections, interview invites">Update statuses from email</button>
       <button class="secondary" id="followups" title="Writes Job_Followup_Emails.xlsx for interviews and applications waiting on a recruiter">Write follow-up emails</button>
+      <button class="secondary" id="cleanup-plan" title="Shows what a cleanup would do, without changing anything">Cleanup: show plan</button>
+      <button class="secondary" id="cleanup" title="Re-reads your email into the tracker, sets unused resumes aside, starts the job search list again. Nothing is deleted.">Deep cleanup</button>
       <span class="count" id="apps-count"></span>
     </div>
     <div class="table-wrap"><table>
@@ -716,7 +721,7 @@ async function startRun(request) {
   } catch (err) { toast(err.message); }
 }
 function setBusy(busy) {
-  ["run", "check", "track", "search-run", "search-list", "status-update", "followups"].forEach((id) => { $(id).disabled = busy; });
+  ["run", "check", "track", "search-run", "search-list", "status-update", "followups", "cleanup", "cleanup-plan"].forEach((id) => { $(id).disabled = busy; });
   $("run-state").textContent = busy ? "Working..." : "";
 }
 async function poll(id, offset) {
@@ -750,6 +755,8 @@ $("run").addEventListener("click", () => {
 $("check").addEventListener("click", () => startRun({ command: "check" }));
 $("status-update").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "status" }); });
 $("followups").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "followups" }); });
+$("cleanup-plan").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "cleanup", dry_run: true }); });
+$("cleanup").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "cleanup" }); });
 $("search-run").addEventListener("click", () => startRun({ command: "search" }));
 $("search-list").addEventListener("click", () => startRun({ command: "search", list_only: true }));
 $("track").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "track" }); });

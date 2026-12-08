@@ -151,15 +151,31 @@ def local_area(cfg: dict) -> dict:
 LINKEDIN_PAGE = 10  # LinkedIn's public search gives 10 postings a page
 
 
+def search_from_path() -> Path:
+    return search_dir() / "search_from.txt"
+
+
+def search_from() -> datetime | None:
+    """The moment set by  jobpilot cleanup : only jobs posted from then on are searched for."""
+    try:
+        return datetime.fromisoformat(search_from_path().read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
 def linkedin_window(cfg: dict, now: datetime | None = None) -> int:
     """How far back to ask LinkedIn, in seconds. The first search looks back max_age_days; a search that follows
     a complete one looks back to that search plus half a day (at least a day), so its few pages hold what is new."""
     full = int(cfg["max_age_days"]) * 86400
+    marks = [search_from()]
     try:
-        last = datetime.fromisoformat((search_dir() / "linkedin_last_search.txt").read_text(encoding="utf-8").strip())
+        marks.append(datetime.fromisoformat((search_dir() / "linkedin_last_search.txt").read_text(encoding="utf-8").strip()))
     except (OSError, ValueError):
+        pass
+    marks = [m for m in marks if m]
+    if not marks:
         return full
-    since = ((now or datetime.now()) - last).total_seconds()
+    since = ((now or datetime.now()) - max(marks)).total_seconds()
     return full if since < 0 else int(min(full, max(86400, since + 43200)))
 
 
@@ -526,6 +542,9 @@ def keep(j: dict, cfg: dict, today: date) -> str | None:
         return "no posting date"
     if (today - j["posted"]).days > int(cfg["max_age_days"]):
         return "too old"
+    start = search_from()
+    if start and j["posted"] < start.date():
+        return "posted before your last cleanup"
     if not title_fits(j["title"], cfg):
         return "title does not fit"
     if not place_ok(j, cfg):
@@ -1001,6 +1020,9 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
     where = (f"within {area.get('radius_miles')} miles of {area['center']}" + (" or remote" if cfg["include_remote"] else "")
              if area else ", ".join(cfg["locations"]) + (" (remote only)" if cfg["remote_only"] else ""))
     print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])}\n  Where: {where}. Postings up to {cfg['max_age_days']} days old.")
+    since = search_from()
+    if since:
+        print(f"  Only jobs posted since {since:%Y-%m-%d} (your last cleanup, {since:%Y-%m-%d %H:%M}).")
     sync_sources(cfg)
     found, report = collect(cfg)
     for name, result in report.items():
