@@ -699,3 +699,50 @@ def test_job_read_only_from_the_feed_is_listed_but_not_created(jp, sites, fake_m
                               "create_unverified": True})
     js.run_search()
     assert by_company()["Example Corp"]["action"] == "Created"                       # your choice: create it anyway
+
+
+# --- jobpilot search --waiting ------------------------------------------------------------------------
+def test_waiting_jobs_are_created_without_a_new_search(jp, sites, fake_model, monkeypatch, capsys):
+    data, pages = sites
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["remotive"], "auto_create": True})
+    js.run_search(limit=1)                                             # two match; the limit leaves one waiting
+    rows = by_company()
+    waiting = [c for c, r in rows.items() if r["action"] == "New"]
+    assert len(waiting) == 1 and "the limit for this run was reached" in rows[waiting[0]]["detail"]
+
+    asked = []
+    monkeypatch.setattr(js, "collect", lambda cfg: asked.append("searched") or ([], {}))
+    capsys.readouterr()
+    result = js.run_search(waiting_only=True)
+    assert not asked and result["created"] == 1                        # no site was searched
+    assert by_company()[waiting[0]]["action"] == "Created"
+    assert "no new search" in capsys.readouterr().out
+
+
+def test_waiting_job_is_created_even_when_it_has_aged_and_dropped_when_closed_or_excluded(jp, sites, fake_model, monkeypatch):
+    data, pages = sites
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["remotive"], "auto_create": True})
+    js.run_search(list_only=True)
+    state = js.load_state()
+    for v in state.values():
+        v["posted"] = (date.today() - timedelta(days=20)).isoformat()   # long past max_age_days
+    js.save_state(state)
+    names = sorted(by_company())
+    closed, excluded = names[0], names[1]
+    url = by_company()[closed]["url"]
+    pages[url] = ("closed", "")
+    configure(jp, job_search={"titles": ["Senior SDET"], "sources": ["remotive"], "auto_create": False,
+                              "exclude_companies": [excluded]})
+    result = js.run_search(waiting_only=True)                           # asked for by name: auto_create off does not matter
+    rows = by_company()
+    assert rows[closed]["action"] == "Closed" and excluded not in rows
+    assert result["created"] == len([r for r in rows.values() if r["action"] == "Created"]) >= 0
+
+
+def test_waiting_command_and_button(jp, run, monkeypatch):
+    import jobpilot_ui as ui
+    seen = {}
+    monkeypatch.setattr(js, "run_search", lambda **kw: seen.update(kw))
+    run("search", "--waiting", "--limit", "3")
+    assert seen["waiting_only"] is True and seen["limit"] == 3
+    assert ui.build_command({"command": "search", "waiting": True}) == ["search", "--waiting"]

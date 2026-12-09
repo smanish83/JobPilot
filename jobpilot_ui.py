@@ -224,6 +224,8 @@ def build_command(request: dict) -> list[str]:
     elif command == "search":
         if request.get("list_only"):
             argv.append("--list-only")
+        if request.get("waiting"):
+            argv.append("--waiting")
     elif command == "cleanup":
         if request.get("dry_run"):
             argv.append("--dry-run")
@@ -526,6 +528,7 @@ legend { font-weight: 700; padding: 0 6px; }
       <div class="row">
         <button class="primary" id="search-run">Search and create applications</button>
         <button class="secondary" id="search-list">Search, list only</button>
+        <button class="secondary" id="search-waiting" title="No new search: builds the resumes for jobs listed as New that were left waiting because the limit for a run was reached">Create waiting jobs</button>
         <span class="count" id="run-state"></span>
       </div>
     </div>
@@ -721,7 +724,7 @@ async function startRun(request) {
   } catch (err) { toast(err.message); }
 }
 function setBusy(busy) {
-  ["run", "check", "track", "search-run", "search-list", "status-update", "followups", "cleanup", "cleanup-plan"].forEach((id) => { $(id).disabled = busy; });
+  ["run", "check", "track", "search-run", "search-list", "search-waiting", "status-update", "followups", "cleanup", "cleanup-plan"].forEach((id) => { $(id).disabled = busy; });
   $("run-state").textContent = busy ? "Working..." : "";
 }
 async function poll(id, offset) {
@@ -759,6 +762,7 @@ $("cleanup-plan").addEventListener("click", () => { document.querySelector('[dat
 $("cleanup").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "cleanup" }); });
 $("search-run").addEventListener("click", () => startRun({ command: "search" }));
 $("search-list").addEventListener("click", () => startRun({ command: "search", list_only: true }));
+$("search-waiting").addEventListener("click", () => startRun({ command: "search", waiting: true }));
 $("track").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "track" }); });
 
 // Applications

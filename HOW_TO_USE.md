@@ -475,6 +475,7 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 | `jobpilot search` | Search now, list the jobs, and create applications for good matches |
 | `jobpilot search --list-only` | Only make the list |
 | `jobpilot search --limit 3` | Create at most 3 applications this time |
+| `jobpilot search --waiting` | No new search: create the applications for the jobs left waiting in `Job_Search_Results.xlsx` (Action "New", Details "waiting: the limit for this run was reached"). All of them, or add `--limit 3` |
 | `jobpilot search --schedule` | Search automatically every day at your `schedule_times` |
 | `jobpilot search --unschedule` | Stop the automatic searches |
 
@@ -487,7 +488,7 @@ This rebuilds the documents (including any study guide and interview Q&A) and re
 4. **Checks each posting.** It opens the link: is the job still there and still taking applications? It also screens the posting for common scam signs (contact only through a chat app, fees you pay, requests for your SSN or bank details, applications to a personal email address, a hidden company name).
 5. **Matches each posting to your resume before listing it.** The posting's requirements are compared with your base resume, the same way `tailor` does in its first step: your conditions (citizenship / green card / clearance, title, pay, arrangement) and the fit score. Only jobs at or above `min_fit_score` go on the list. Ones that don't match are recorded in `applications\skipped_not_a_fit.csv` with the reason, and are not matched again.
 6. **Writes `Job_Search_Results.xlsx`** next to your tracker. The **Jobs Found** sheet has only the jobs that matched: date found, date posted, title, company, location, the sites, a link to the posting (and the other listing), the checks, the fit % and why it fits. The **Not Matched to Resume** sheet has postings that could not be opened for matching, closed postings and ones with warning signs.
-7. **Creates applications** for the matched jobs: resume, cover letter and requirements document, reusing the match from step 5. At most `max_applications_per_run` per search; the rest wait for the next search.
+7. **Creates applications** for the matched jobs: resume, cover letter and requirements document, reusing the match from step 5. At most `max_applications_per_run` per search; the rest wait for the next search, or for `jobpilot search --waiting`, which builds them right away without searching again. It first checks that each posting is still open, does not drop a job for its age, and still applies your other rules (excluded companies, titles, area).
 
 **Where.** With `local_area` set, a job is kept when it is **near you** (any arrangement: on-site, hybrid or remote) **or remote** for the whole country (if `include_remote` is on). Everything else is left out as "outside your area". JobPilot has no map: for sites that only give a city name, a job counts as near you when that city is in `places`, so add any suburb you find missing.
 

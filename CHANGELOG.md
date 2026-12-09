@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.21.0 (2026-12-09)
+
+- **`jobpilot search --waiting`.** Creates the applications for jobs an earlier search listed as New and left waiting because the limit for that run was reached, without searching again. It checks each posting is still open first; `--limit N` caps how many. In the window: **Create waiting jobs**.
+
 ## 2.20.0 (2026-12-08)
 
 - **`jobpilot cleanup`.** One command for a deep tidy-up: backs up the tracker, reads your email again for the last 120 days into it, moves never-sent resumes to the Not Applied tab and `not_applied\`, moves application folders the tracker does not list to `not_applied\_untracked\`, archives the job-search history and workbook and starts them again, and puts stray `*.bak` files in `Backup\`. Nothing is deleted; `--dry-run` shows the plan; `--no-mail` skips the email step.

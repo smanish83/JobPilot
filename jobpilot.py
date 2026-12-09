@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.20.0"
+__version__ = "2.21.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -4062,6 +4062,9 @@ def main():
     p_search = sub.add_parser("search", help="Find new jobs on several sites, list them in Excel, create applications")
     p_search.add_argument("--list-only", action="store_true", help="Only make the list; create no applications")
     p_search.add_argument("--limit", type=int, help="Create at most this many applications in this run")
+    p_search.add_argument("--waiting", action="store_true",
+                          help="No new search: create the applications for jobs listed as New and left waiting "
+                               "(the limit for a run was reached). All of them, or --limit N")
     p_search.add_argument("--no-status-update", action="store_true",
                           help="Don't read your email replies into the tracker before this search")
     p_search.add_argument("--schedule", action="store_true",

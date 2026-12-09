@@ -1007,9 +1007,12 @@ def write_workbook(state: dict) -> Path | None:
 # ---------------------------------------------------------------------------
 # One search run
 # ---------------------------------------------------------------------------
-def run_search(list_only: bool = False, limit: int | None = None, update_statuses: bool = True) -> dict:
+def run_search(list_only: bool = False, limit: int | None = None, update_statuses: bool = True,
+               waiting_only: bool = False) -> dict:
+    """waiting_only: search no site; create the applications for jobs an earlier search listed as New and left
+    waiting (the limit for that run was reached, or it was a list-only run)."""
     cfg = settings()
-    if update_statuses and cfg["update_statuses_first"]:
+    if update_statuses and cfg["update_statuses_first"] and not waiting_only:
         # First bring the tracker up to date from your email, so the search works from current information.
         print("Updating the tracker from your email replies...")
         jp.run_status_update(quiet_when_not_set_up=True)
@@ -1019,12 +1022,16 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
     area = local_area(cfg)
     where = (f"within {area.get('radius_miles')} miles of {area['center']}" + (" or remote" if cfg["include_remote"] else "")
              if area else ", ".join(cfg["locations"]) + (" (remote only)" if cfg["remote_only"] else ""))
-    print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])}\n  Where: {where}. Postings up to {cfg['max_age_days']} days old.")
+    if waiting_only:
+        print(f"JobPilot, {stamp}: creating applications for the jobs left waiting in {RESULTS_NAME} (no new search).")
+    else:
+        print(f"JobPilot search, {stamp}: {', '.join(cfg['titles'])}\n  Where: {where}. Postings up to {cfg['max_age_days']} days old.")
     since = search_from()
-    if since:
+    if since and not waiting_only:
         print(f"  Only jobs posted since {since:%Y-%m-%d} (your last cleanup, {since:%Y-%m-%d %H:%M}).")
-    sync_sources(cfg)
-    found, report = collect(cfg)
+    if not waiting_only:
+        sync_sources(cfg)
+    found, report = ([], {"waiting": 0}) if waiting_only else collect(cfg)
     for name, result in report.items():
         print(f"  {name:15} {result if isinstance(result, str) else str(result) + ' postings'}")
     for note in (cfg.get("_notes") or {}).values():
@@ -1057,10 +1064,11 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
             seen_before += 1
         else:
             new.append(j)
-    print(f"\n{len(found)} postings read, {len(kept)} match your titles and dates, {len(merged)} after merging "
-          f"the same job from different sites.")
-    print(f"  {applied} already in your tracker, {skipped_before} skipped before as not a fit, "
-          f"{seen_before} listed by an earlier search, {len(new)} new.")
+    if not waiting_only:
+        print(f"\n{len(found)} postings read, {len(kept)} match your titles and dates, {len(merged)} after merging "
+              f"the same job from different sites.")
+        print(f"  {applied} already in your tracker, {skipped_before} skipped before as not a fit, "
+              f"{seen_before} listed by an earlier search, {len(new)} new.")
 
     # Jobs listed earlier but not yet created (limit reached, or a list-only run) get another chance while fresh.
     if cfg["match_resume"]:  # jobs listed before resume matching existed are forgotten and matched afresh
@@ -1068,13 +1076,18 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
             del state[key]
     waiting = [dict(v, posted=parse_date(v.get("posted")), text=v.get("text", ""), description=v.get("text", ""))
                for v in state.values() if v.get("action") == "New" and v.get("posting", "").startswith("Open")
-               and parse_date(v.get("posted")) and (today - parse_date(v.get("posted"))).days <= int(cfg["max_age_days"])
+               and parse_date(v.get("posted"))
+               and (waiting_only or (today - parse_date(v.get("posted"))).days <= int(cfg["max_age_days"]))
                and not applied_before(dict(v, also_on=v.get("also_on", [])), linked, by_name)]
 
     # Settings may have changed since a job was listed (titles, area): judge waiting jobs again. One that no
     # longer fits is forgotten, so a later search can list it afresh if it fits after all.
     for j in list(waiting):
-        if keep({**j, "source": (j.get("sources") or [""])[0]}, cfg, today):
+        # asked for by name (waiting_only), a job is not dropped for its age: only for your other rules
+        why = keep({**j, "source": (j.get("sources") or [""])[0], **({"posted": today} if waiting_only else {})}, cfg, today)
+        if why:
+            if waiting_only:
+                print(f"  Dropped {j['title']} at {j['company']}: {why}")
             waiting.remove(j)
             state.pop(state_key(j), None)
             continue
@@ -1084,6 +1097,18 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
             jp.log_not_a_fit(jp.NotAFit(j["analysis"], j.get("fit"), [away]), j["url"])
             waiting.remove(j)
             state.pop(state_key(j), None)
+
+    if waiting_only and cfg["verify_postings"]:  # they were listed a while ago: are they still open?
+        for n, j in enumerate(list(waiting), 1):
+            print(f"  Checking {n} of {len(waiting)}: {j['title']} at {j['company']}")
+            still, _ = fetch_posting(j["url"])
+            bad = link_problem(j["url"])
+            if still == "closed" or bad:
+                entry = state.get(state_key(j), {})
+                entry["action"], entry["posting"] = ("Bad link", "Bad link") if bad else ("Closed", "Closed")
+                entry["detail"] = bad or "the posting is gone or no longer taking applications"
+                print(f"    -> {entry['action']}: {entry['detail']}")
+                waiting.remove(j)
 
     for n, j in enumerate(new, 1):
         if cfg["verify_postings"]:
@@ -1132,8 +1157,8 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
         if len(to_match) > checks:
             print(f"  {len(to_match) - checks} more will be matched by the next search (max_checks_per_run is {checks}).")
 
-    create = cfg["auto_create"] and not list_only
-    cap = int(limit if limit is not None else cfg["max_applications_per_run"])
+    create = (cfg["auto_create"] or waiting_only) and not list_only
+    cap = int(limit if limit is not None else (10 ** 6 if waiting_only else cfg["max_applications_per_run"]))
     ready = [j for j in waiting + new if j.get("action") == "New" and j["posting"].startswith("Open")
              and (j["posting"] == "Open" or cfg.get("create_unverified"))
              and j.get("company_check") != "Suspicious" and len(j.get("text", "")) >= 400]
@@ -1147,7 +1172,7 @@ def run_search(list_only: bool = False, limit: int | None = None, update_statuse
         if not base_resume:
             print('No base resume yet, so no applications were created. Run:  jobpilot setup --resume "My_Resume.docx"')
         else:
-            print(f"\nCreating applications for up to {cap} of {len(ready)} open, matching jobs...")
+            print(f"\nCreating applications for {min(cap, len(ready))} of {len(ready)} open, matching jobs...")
             for j in ready:
                 if created >= cap:
                     j["detail"] = "waiting: the limit for this run was reached (max_applications_per_run)"
@@ -1268,4 +1293,5 @@ def cmd_search(args):
         schedule()
     else:
         run_search(list_only=getattr(args, "list_only", False), limit=getattr(args, "limit", None),
-                   update_statuses=not getattr(args, "no_status_update", False))
+                   update_statuses=not getattr(args, "no_status_update", False),
+                   waiting_only=getattr(args, "waiting", False))
