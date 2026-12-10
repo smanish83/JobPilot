@@ -435,11 +435,14 @@ Google's own page on app passwords: https://support.google.com/accounts/answer/1
 | `jobpilot apply` | Every application with Status "Prepared" in the tracker: fill in, save a picture (`apply_review.png` in the folder), do not send |
 | `jobpilot apply --submit` | The same, and send |
 | `jobpilot apply "<folder>" --show` | One application, with the browser window visible |
+| `jobpilot apply "<folder>" --link "<address>"` | Use this page of the employer for that application |
 | `jobpilot apply --parallel 3 --limit 10` | Three at the same time, ten in all |
 
 **Start without `--submit`.** Look at the pictures of the first few forms before you let it send anything: an application goes to a real employer under your name.
 
-**Which sites.** Greenhouse, Lever and Ashby forms (no account needed) and Workday (needs an account; experimental). A LinkedIn posting is followed to the employer's own page. LinkedIn Easy Apply and any other site are reported as "apply by hand". The list is `apply.sites`.
+**Which sites.** Greenhouse, Lever and Ashby forms (no account needed) and Workday (needs an account; experimental). LinkedIn Easy Apply and any other site are reported as "apply by hand".
+
+**Jobs found on LinkedIn.** LinkedIn shows its outside Apply link only to people who are signed in, so a program cannot read it. JobPilot instead looks for the same job on the employer's own Greenhouse, Lever or Ashby job board, by the company's name and the job title, and uses that when it finds it. When it does not (many large employers use Workday or their own site, which cannot be looked up this way), give it the page yourself: open the posting, click Apply, copy the address of the employer's page, and run `jobpilot apply "<folder>" --link "<address>"`. The address is kept with the application. The list is `apply.sites`.
 
 **Your answers.** Name, email, phone, city and LinkedIn come from your resume's contact line; work authorization and sponsorship from `work_authorization`. Everything else is in the `apply` settings:
 

@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.22.0"
+__version__ = "2.22.1"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -4117,6 +4117,7 @@ def main():
 
     p_apply = sub.add_parser("apply", help="Fill in the employer's application form in a browser (and send it with --submit)")
     p_apply.add_argument("folders", nargs="*", help="Application folders (default: every Prepared application in the tracker)")
+    p_apply.add_argument("--link", help="The employer's application page for this one application (kept for next time)")
     p_apply.add_argument("--submit", action="store_true", help="Press Submit too (default: fill in and stop for your review)")
     p_apply.add_argument("--show", action="store_true", help="Show the browser windows instead of working hidden")
     p_apply.add_argument("--parallel", type=int, help="Applications at the same time (default: apply.parallel)")

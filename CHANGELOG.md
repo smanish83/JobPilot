@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.22.1 (2026-12-10)
+
+- **`jobpilot apply` and LinkedIn postings.** LinkedIn does not show its outside Apply link to visitors who are not signed in, so every LinkedIn job ended as "no outside application page found". JobPilot now looks for the same job on the employer's own Greenhouse, Lever or Ashby board (company name and job title), and `jobpilot apply "<folder>" --link "<address>"` gives it the employer's page when that fails. The message now says what to do.
+
 ## 2.22.0 (2026-12-10)
 
 - **`jobpilot apply`.** Fills in the employer's application form in a (hidden) browser for prepared applications, several at a time: Greenhouse, Lever and Ashby, and Workday as experimental. Uploads the resume and cover letter, answers from `apply.profile`, `apply.eeo` and `apply.answers`, and with `--submit` sends the form and marks the tracker row Applied. Default is fill-and-review: a picture of each filled form is saved and nothing is sent.

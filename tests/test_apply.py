@@ -157,9 +157,13 @@ def test_account_site_tries_your_default_login_then_creates_an_account(jp, world
 def test_unsupported_site_and_easy_apply_are_left_to_you(jp, world, monkeypatch):
     other = world["make"]("2026-12-10_Other_Co_SDET", "/form/9")
     monkeypatch.setattr(ja, "site_name", lambda url: "")
-    assert "apply by hand" in ja.run_apply([other], submit=True)[0]["detail"]
-    monkeypatch.setattr(ja, "apply_address", lambda url: "")
-    assert "Easy Apply" in ja.run_apply([other], submit=True)[0]["detail"]
+    monkeypatch.setattr(ja, "find_employer_posting", lambda company, title: ("", ""))
+    content = json.loads((other / "content.json").read_text())
+    (other / "content.json").write_text(json.dumps({**content, "apply_url": "https://careers.other.example/jobs/9"}))
+    assert "is not a site JobPilot can fill in yet: apply by hand" in ja.run_apply([other], submit=True)[0]["detail"]
+    monkeypatch.setattr(ja, "apply_address", lambda url, data=None: "")
+    detail = ja.run_apply([other], submit=True)[0]["detail"]
+    assert "does not show its Apply link" in detail and '--link' in detail
 
 
 def test_passwords_go_to_the_password_store_not_the_tracker(jp, world, monkeypatch):
@@ -181,4 +185,33 @@ def test_addresses_and_site_names(jp):
     assert ja.site_name("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1") == "workday"
     assert ja.site_name("https://www.linkedin.com/jobs/view/1") == ""
     assert ja.apply_address("https://jobs.lever.co/acme/abc-123") == "https://jobs.lever.co/acme/abc-123/apply"
+    assert ja.apply_address("https://www.linkedin.com/jobs/view/1", {"apply_url": "https://jobs.lever.co/acme/x"}) == "https://jobs.lever.co/acme/x/apply"
     assert ja.apply_address("https://jobs.ashbyhq.com/acme/abc?src=x") == "https://jobs.ashbyhq.com/acme/abc/application"
+
+
+def test_linkedin_job_is_looked_up_on_the_employers_own_board(jp, monkeypatch):
+    import jobpilot_search as js
+    asked = []
+
+    def http_get(url, as_json=True, timeout=30):
+        asked.append(url)
+        if url == "https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs":
+            return {"jobs": [{"title": "Staff Accountant", "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/1"},
+                             {"title": "Senior SDET (Remote, US)", "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/2"}]}
+        raise ConnectionError("404")
+
+    monkeypatch.setattr(js, "http_get", http_get)
+    assert ja.company_slugs("Example Corp, Inc.") == ["example"]
+    assert ja.company_slugs("Acme Health Systems (AHS)") == ["acmehealthsystems", "acme-health-systems", "acme"]
+    data = {"company": "ExampleCorp Technologies Inc", "job_title": "Senior SDET"}
+    assert ja.apply_address("https://www.linkedin.com/jobs/view/senior-sdet-at-examplecorp-1", data) == "https://job-boards.greenhouse.io/examplecorp/jobs/2"
+    assert data["apply_found"] == 'Greenhouse board "examplecorp"'
+    # a different job at the same company is not mistaken for it
+    assert ja.apply_address("https://www.linkedin.com/jobs/view/2", {"company": "ExampleCorp", "job_title": "Engineering Manager, Payments"}) == ""
+
+
+def test_link_option_keeps_the_employers_page_for_the_application(jp, run, world, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ja, "run_apply", lambda folders, **kw: seen.update(folders=folders) or [])
+    run("apply", str(world["form"]), "--link", "https://jobs.lever.co/acme/abc")
+    assert json.loads((world["form"] / "content.json").read_text())["apply_url"] == "https://jobs.lever.co/acme/abc"

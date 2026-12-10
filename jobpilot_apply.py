@@ -30,7 +30,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 import jobpilot as jp
 
@@ -486,16 +486,52 @@ def site_name(url: str) -> str:
     return next((name for name, pattern in SITES.items() if re.search(pattern, host)), "")
 
 
-def apply_address(url: str) -> str:
-    """Where the form is. A LinkedIn posting is followed to the employer's own page; Easy Apply has none."""
-    if "linkedin.com" in url:
-        try:
-            import requests
-            page = requests.get(url, headers=jp.HEADERS, timeout=30).text
-            hit = re.search(r'externalApply/\d+\?url=([^"&<\s]+)', page)
-            url = unquote(hit.group(1)) if hit else ""
-        except Exception:
-            return ""
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9+#]+", re.sub(r"\([^)]*\)", " ", str(text or "").lower()))) - {"the", "a", "an", "of", "and", "in", "at", "for", "to"}
+
+
+def company_slugs(company: str) -> list[str]:
+    """Likely names of a company's job board: "Example Corp, Inc." -> examplecorp, example-corp, example."""
+    name = re.sub(r"\([^)]*\)", " ", str(company or "").lower())
+    name = re.sub(r"\b(inc|llc|ltd|corp|corporation|co|company|group|holdings|technologies|technology)\b\.?", " ", name)
+    parts = re.findall(r"[a-z0-9]+", name)
+    out = ["".join(parts), "-".join(parts), parts[0] if parts else ""]
+    return [s for s in dict.fromkeys(out) if len(s) >= 3]
+
+
+def find_employer_posting(company: str, title: str) -> tuple[str, str]:
+    """(address, where it was found) for the same job on the employer's own Greenhouse, Lever or Ashby job board,
+    or ("", ""). LinkedIn does not show its outside Apply link to visitors who are not signed in, so the board is
+    looked up by the company's name and the job is matched by its title: the same words, give or take two."""
+    import jobpilot_search as js
+    want = _words(title)
+    if len(want) < 2:
+        return "", ""
+    boards = (("Greenhouse", "https://boards-api.greenhouse.io/v1/boards/{}/jobs", lambda d: [(j.get("title"), j.get("absolute_url")) for j in d.get("jobs", [])]),
+              ("Lever", "https://api.lever.co/v0/postings/{}?mode=json", lambda d: [(j.get("text"), j.get("hostedUrl")) for j in d]),
+              ("Ashby", "https://api.ashbyhq.com/posting-api/job-board/{}", lambda d: [(j.get("title"), j.get("jobUrl")) for j in d.get("jobs", [])]))
+    for slug in company_slugs(company):
+        for site, address, read in boards:
+            try:
+                jobs = read(js.http_get(address.format(slug)))
+            except Exception:
+                continue                                   # no board under this name
+            best = max(((len(want & _words(t)) / max(len(want | _words(t)), 1), u) for t, u in jobs if t and u), default=(0, ""))
+            if best[0] >= 0.75:
+                return best[1], f"{site} board \"{slug}\""
+    return "", ""
+
+
+def apply_address(url: str, data: dict | None = None) -> str:
+    """Where the form is: the link you gave for this application (--link), else the posting itself when it is on a
+    site JobPilot can fill in, else the same job found on the employer's own job board."""
+    data = data or {}
+    given = str(data.get("apply_url") or "").strip()
+    if given:
+        url = given
+    elif not site_name(url):
+        url, where = find_employer_posting(data.get("company", ""), data.get("job_title", ""))
+        data["apply_found"] = where
     if not url:
         return ""
     site, parts = site_name(url), urlparse(url)
@@ -537,13 +573,19 @@ def apply_one(browser, folder: Path, cfg: dict, submit: bool) -> dict:
     source = str(data.get("source") or "")
     if not source.lower().startswith("http"):
         return {**result, "status": "Skipped", "detail": "this application has no job link (it was made from pasted text)"}
-    address = apply_address(source)
+    address = apply_address(source, data)
     site = site_name(address) if address else ""
     result["site"], result["url"] = site, address
     if not address:
-        return {**result, "status": "Needs you", "detail": "no outside application page found (LinkedIn Easy Apply?): apply by hand"}
+        board = urlparse(source).netloc.removeprefix("www.")
+        return {**result, "status": "Needs you",
+                "detail": f"the posting is on {board}, which does not show its Apply link to a program, and the job was not "
+                          "found on a Greenhouse, Lever or Ashby board of this company. Open the posting, click Apply, copy "
+                          f"the address of the employer's page and run:  jobpilot apply \"{folder.name}\" --link \"<address>\""}
     if not site or site not in [str(s).lower() for s in cfg.get("sites") or []]:
         return {**result, "status": "Needs you", "detail": f"{urlparse(address).netloc} is not a site JobPilot can fill in yet: apply by hand"}
+    if data.get("apply_found"):
+        print(f"    {company}: found the same job on its {data['apply_found']}")
     prof = profile(cfg, data)
     context = browser.new_context(accept_downloads=False, viewport={"width": 1280, "height": 1600})
     page = context.new_page()
@@ -730,5 +772,13 @@ def cmd_apply(args):
     missing = [f for f in folders if not (f / "content.json").exists()]
     if missing:
         raise SystemExit(f"Not an application folder: {missing[0]}")
+    link = str(getattr(args, "link", "") or "").strip()
+    if link:                                               # the employer's application page, given by you
+        if len(names) != 1 or not link.lower().startswith("http"):
+            raise SystemExit('--link goes with exactly one application:  jobpilot apply "<folder>" --link "https://..."')
+        content = folders[0] / "content.json"
+        data = json.loads(content.read_text(encoding="utf-8"))
+        data["apply_url"] = link
+        content.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     run_apply(folders, submit=True if getattr(args, "submit", False) else None, show=getattr(args, "show", False),
               parallel=getattr(args, "parallel", None), force=getattr(args, "force", False), limit=getattr(args, "limit", None))
