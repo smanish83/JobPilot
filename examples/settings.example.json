@@ -62,6 +62,54 @@
     "your_phone": "",
     "actions": []
   },
+  "apply": {
+    "submit": false,
+    "headless": true,
+    "parallel": 3,
+    "browser": "chrome",
+    "browser_args": [],
+    "sites": [
+      "greenhouse",
+      "lever",
+      "ashby",
+      "workday"
+    ],
+    "accept_terms": false,
+    "create_accounts": true,
+    "default_username": "",
+    "default_password": "",
+    "password_store": "windows",
+    "profile": {
+      "first_name": "",
+      "last_name": "",
+      "email": "",
+      "phone": "",
+      "location": "",
+      "address": "",
+      "zip": "",
+      "country": "United States",
+      "linkedin": "",
+      "github": "",
+      "website": "",
+      "current_company": "",
+      "current_title": "",
+      "years_experience": "",
+      "work_authorized": "",
+      "needs_sponsorship": "",
+      "willing_to_relocate": "",
+      "salary_expectation": "",
+      "start_date": "",
+      "how_heard": "LinkedIn"
+    },
+    "eeo": {
+      "gender": "",
+      "race": "",
+      "hispanic_latino": "",
+      "veteran": "",
+      "disability": ""
+    },
+    "answers": {}
+  },
   "cleanup": {
     "mail_since_days": 120,
     "not_applied_after_days": 7,
@@ -102,9 +150,25 @@
     "adzuna_app_key": "",
     "jooble_api_key": "",
     "linkedin_delay_seconds": 4,
-    "blocked_sites": ["divulgavagas.com.br"],
+    "blocked_sites": [
+      "divulgavagas.com.br"
+    ],
     "skip_foreign_sites": true,
-    "country_domains_ok": ["us", "io", "co", "ai", "me", "tv", "ly", "gg", "so", "to", "sh", "fm", "cc"],
+    "country_domains_ok": [
+      "us",
+      "io",
+      "co",
+      "ai",
+      "me",
+      "tv",
+      "ly",
+      "gg",
+      "so",
+      "to",
+      "sh",
+      "fm",
+      "cc"
+    ],
     "create_unverified": false,
     "linkedin_pages": 3,
     "linkedin_retries": 3,

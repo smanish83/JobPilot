@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.22.0 (2026-12-10)
+
+- **`jobpilot apply`.** Fills in the employer's application form in a (hidden) browser for prepared applications, several at a time: Greenhouse, Lever and Ashby, and Workday as experimental. Uploads the resume and cover letter, answers from `apply.profile`, `apply.eeo` and `apply.answers`, and with `--submit` sends the form and marks the tracker row Applied. Default is fill-and-review: a picture of each filled form is saved and nothing is sent.
+- Required questions without an answer stop the application and are collected in `apply_questions.json` to answer once. Voluntary equal-opportunity questions left empty get the form's "decline to answer" choice.
+- Account sites: saved login, then `apply.default_username` / `default_password`, then a new account with a generated password kept in Windows Credential Manager (or, by choice, the tracker's Accounts tab); verification emails are read from Gmail.
+- It does not solve CAPTCHAs and does not use LinkedIn Easy Apply. Tested against stand-in pages, not yet against the live sites.
+
 ## 2.21.0 (2026-12-09)
 
 - **`jobpilot search --waiting`.** Creates the applications for jobs an earlier search listed as New and left waiting because the limit for that run was reached, without searching again. It checks each posting is still open first; `--limit N` caps how many. In the window: **Create waiting jobs**.

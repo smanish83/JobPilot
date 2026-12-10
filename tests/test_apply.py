@@ -1,0 +1,184 @@
+"""jobpilot apply: filling in application forms. Real browser, stand-in job sites served from this computer."""
+import json
+import sys
+import threading
+import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from openpyxl import Workbook, load_workbook
+
+pytest.importorskip("playwright.sync_api")
+import jobpilot_apply as ja
+
+PAGES = Path(__file__).parent / "fixtures" / "apply"
+
+
+@pytest.fixture(scope="module")
+def site():
+    """A stand-in application site: /form (no account) and /wd/portal (needs an account)."""
+    state = {"records": [], "accounts": {}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            name = "portal.html" if "/wd/" in self.path else "form.html"
+            body = (PAGES / name).read_bytes()
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(body)
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            reply = {"ok": True}
+            if self.path == "/record":
+                state["records"].append(data)
+            elif self.path == "/create":
+                state["accounts"][data["u"]] = data["p"]
+            elif self.path == "/login":
+                reply = {"ok": state["accounts"].get(data["u"]) == data["p"]}
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    state["url"] = f"http://127.0.0.1:{server.server_port}"
+    yield state
+    server.shutdown()
+
+
+@pytest.fixture
+def world(jp, site, monkeypatch):
+    """One prepared application, a tracker row for it, and settings pointing at the stand-in site."""
+    site["records"].clear(); site["accounts"].clear()
+    monkeypatch.setattr(ja, "site_name", lambda url: "workday" if "/wd/" in url else "greenhouse" if "127.0.0.1" in url else "")
+    monkeypatch.setattr(ja, "saved_login", lambda cfg, s: None)
+    jp.SETTINGS["apply"] = {"browser_args": ["--no-sandbox"], "parallel": 2,
+                            "profile": {"phone": "555-0100", "location": "Lewisville, TX"},
+                            "answers": {"willing to work on-site": "Yes"}}
+    jp.SETTINGS["work_authorization"] = "U.S. Work Authorized | No Visa Sponsorship Needed"
+
+    def make(name, path):
+        folder = jp.OUTPUT_DIR / name
+        folder.mkdir(parents=True)
+        (folder / "Alex_Morgan_Resume.pdf").write_bytes(b"%PDF-1.4 resume")
+        (folder / "Alex_Morgan_Cover_Letter.pdf").write_bytes(b"%PDF-1.4 letter")
+        (folder / "content.json").write_text(json.dumps({
+            "name": "Alex Morgan", "company": "Example Corp", "job_title": "Senior SDET", "source": site["url"] + path,
+            "contact": "Lewisville, TX | 555-0100 | alex@example.com | https://www.linkedin.com/in/alex-morgan",
+            "files": {"resume": "Alex_Morgan_Resume", "cover_letter": "Alex_Morgan_Cover_Letter"}}))
+        return folder
+
+    wb = Workbook(); ws = wb.active; ws.title = "Applications"
+    ws.append(["Company", "Job Title", "Status", "Date Applied", "Notes", "Folder"])
+    ws.append(["Example Corp", "Senior SDET", "Prepared", None, None, "2026-12-10_Example_Corp_Senior_SDET"])
+    wb.save(jp.TRACKER_NAME)
+    return {"form": make("2026-12-10_Example_Corp_Senior_SDET", "/form/1"), "make": make, "site": site}
+
+
+def result_of(folder):
+    return json.loads((folder / ja.RESULT_FILE).read_text())
+
+
+def test_a_question_without_an_answer_stops_the_application_and_is_written_down(jp, world):
+    out = ja.run_apply([world["form"]], submit=True)[0]
+    assert out["status"] == "Needs you" and "Why do you want to work at Example Corp" in out["detail"]
+    assert world["site"]["records"] == []                                  # nothing was sent
+    waiting = json.loads(ja.questions_file().read_text())
+    entry = waiting["why do you want to work at example corp"]
+    assert entry["answer"] == "" and entry["asked_by"] == ["Example Corp"] and entry["required"]
+    assert any("consent box" in m for m in [out["detail"]])                # the "I acknowledge" box is yours to allow
+
+
+def answer_everything(jp):
+    known = ja.load_questions()
+    known["why do you want to work at example corp"]["answer"] = "Your platform work matches my automation background."
+    ja.questions_file().write_text(json.dumps(known))
+    jp.SETTINGS["apply"]["accept_terms"] = True
+
+
+def test_review_mode_fills_in_and_does_not_send(jp, world):
+    ja.run_apply([world["form"]], submit=True)
+    answer_everything(jp)
+    out = ja.run_apply([world["form"]])[0]                                  # apply.submit is false by default
+    assert out["status"] == "Ready for review" and (world["form"] / ja.PICTURE).exists()
+    assert world["site"]["records"] == []
+    assert load_workbook(jp.TRACKER_NAME)["Applications"].cell(2, 3).value == "Prepared"
+
+
+def test_submit_sends_your_answers_and_updates_the_tracker(jp, world, capsys):
+    ja.run_apply([world["form"]], submit=True)
+    answer_everything(jp)
+    out = ja.run_apply([world["form"]], submit=True)[0]
+    assert out["status"] == "Submitted"
+    sent = world["site"]["records"][0]
+    assert (sent["first"], sent["last"], sent["email"], sent["phone"]) == ("Alex", "Morgan", "alex@example.com", "555-0100")
+    assert sent["resume"] == "Alex_Morgan_Resume.pdf" and sent["cover"] == "Alex_Morgan_Cover_Letter.pdf"
+    assert sent["li"].endswith("/in/alex-morgan")
+    assert (sent["auth"], sent["spon"], sent["onsite"]) == ("Yes", "No", "y")   # from work_authorization and apply.answers
+    assert sent["why"].startswith("Your platform work") and sent["agree"] is True
+    # voluntary questions left empty in apply.eeo: the form's own "decline" choice, never a guess
+    assert (sent["gender"], sent["race"], sent["dis"]) == ("Decline To Self Identify", "I don't wish to answer", "I do not want to answer")
+    ws = load_workbook(jp.TRACKER_NAME)["Applications"]
+    assert ws.cell(2, 3).value == "Applied" and ws.cell(2, 4).value and "Sent by JobPilot" in ws.cell(2, 5).value
+    capsys.readouterr()
+    assert ja.run_apply([world["form"]], submit=True) == [] and "already sent" in capsys.readouterr().out   # never twice
+
+
+def test_your_eeo_answers_are_used_when_you_give_them(jp, world):
+    ja.run_apply([world["form"]], submit=True)
+    answer_everything(jp)
+    jp.SETTINGS["apply"]["eeo"] = {"gender": "Male", "disability": "No"}
+    ja.run_apply([world["form"]], submit=True)
+    sent = world["site"]["records"][0]
+    assert sent["gender"] == "Male" and sent["dis"] == "No, I do not have a disability" and sent["race"] == "I don't wish to answer"
+
+
+def test_account_site_tries_your_default_login_then_creates_an_account(jp, world, monkeypatch):
+    saved = {}
+    monkeypatch.setattr(ja, "save_login", lambda cfg, s, user, secret: saved.update(site=s, user=user, secret=secret) or "the test store")
+    jp.SETTINGS["apply"].update({"default_username": "alex@example.com", "default_password": "OldPassword1!"})
+    portal = world["make"]("2026-12-10_Portal_Co_SDET", "/wd/portal/1")
+    out = ja.run_apply([portal], submit=True)[0]
+    assert out["status"] == "Submitted", out
+    accounts = world["site"]["accounts"]
+    assert list(accounts) == ["alex@example.com"]                           # your email, not an invented one
+    assert accounts["alex@example.com"] == saved["secret"] != "OldPassword1!" and len(saved["secret"]) >= 16
+    assert world["site"]["records"][0] == {"first": "Alex", "auth": "Yes"}  # both pages were filled in
+
+    # next time the default login is tried first, and works: no second account
+    world["site"]["accounts"]["alex@example.com"] = "OldPassword1!"
+    saved.clear()
+    again = world["make"]("2026-12-10_Portal_Co_SDET_2", "/wd/portal/2")
+    assert ja.run_apply([again], submit=True)[0]["status"] == "Submitted" and not saved
+
+
+def test_unsupported_site_and_easy_apply_are_left_to_you(jp, world, monkeypatch):
+    other = world["make"]("2026-12-10_Other_Co_SDET", "/form/9")
+    monkeypatch.setattr(ja, "site_name", lambda url: "")
+    assert "apply by hand" in ja.run_apply([other], submit=True)[0]["detail"]
+    monkeypatch.setattr(ja, "apply_address", lambda url: "")
+    assert "Easy Apply" in ja.run_apply([other], submit=True)[0]["detail"]
+
+
+def test_passwords_go_to_the_password_store_not_the_tracker(jp, world, monkeypatch):
+    kept = {}
+    fake = types.SimpleNamespace(set_password=lambda service, user, secret: kept.__setitem__((service, user), secret),
+                                 get_password=lambda service, user: kept.get((service, user)))
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    where = ja.save_login(ja.settings(), "acme.wd5.myworkdayjobs.com", "alex@example.com", "S3cret-Pass")
+    assert where == "Windows Credential Manager" and kept[("JobPilot:acme.wd5.myworkdayjobs.com", "alex@example.com")] == "S3cret-Pass"
+    row = [c.value for c in load_workbook(jp.TRACKER_NAME)["Accounts"][2]]
+    assert row[:4] == ["acme.wd5.myworkdayjobs.com", "alex@example.com", None, "Windows Credential Manager"]   # no password in the file
+    jp.SETTINGS["apply"]["password_store"] = "tracker"                       # your choice: plain text in the tracker
+    ja.save_login(ja.settings(), "acme.wd5.myworkdayjobs.com", "alex@example.com", "S3cret-Pass")
+    assert load_workbook(jp.TRACKER_NAME)["Accounts"].cell(2, 3).value == "S3cret-Pass"
+
+
+def test_addresses_and_site_names(jp):
+    assert ja.site_name("https://job-boards.greenhouse.io/acme/jobs/1") == "greenhouse"
+    assert ja.site_name("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1") == "workday"
+    assert ja.site_name("https://www.linkedin.com/jobs/view/1") == ""
+    assert ja.apply_address("https://jobs.lever.co/acme/abc-123") == "https://jobs.lever.co/acme/abc-123/apply"
+    assert ja.apply_address("https://jobs.ashbyhq.com/acme/abc?src=x") == "https://jobs.ashbyhq.com/acme/abc/application"

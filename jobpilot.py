@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.21.0"
+__version__ = "2.22.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -133,6 +133,31 @@ DEFAULT_SETTINGS = {
         "your_name": "",                 # signature ("" = the name on your resume)
         "your_phone": "",                # added under your name ("" = none)
         "actions": [],                   # extra choices for the Action column, besides the built-in ones
+    },
+    "apply": {                           # used by  jobpilot apply  (fills in the employer's application form)
+        "submit": False,                 # False: fill in, take a picture, stop for your review. True: send it too
+        "headless": True,                # work with the browser hidden; False shows the windows
+        "parallel": 3,                   # applications at the same time
+        "browser": "chrome",             # your installed Chrome; "chromium" = Playwright's own browser
+        "browser_args": [],
+        "sites": ["greenhouse", "lever", "ashby", "workday"],  # application sites it may fill in
+        "accept_terms": False,           # tick "I agree / I acknowledge" boxes (privacy notice, terms) for you
+        "create_accounts": True,         # on sites that need an account: create one when signing in fails
+        "default_username": "",          # tried first on such sites ("" = your email)
+        "default_password": "",          # tried first; "" = go straight to a saved login or a new account
+        "password_store": "windows",     # "windows" = Windows Credential Manager (encrypted); "tracker" = plain
+                                         # text in the tracker's Accounts tab
+        "profile": {                     # blanks are taken from your resume's contact line where possible
+            "first_name": "", "last_name": "", "email": "", "phone": "", "location": "", "address": "", "zip": "",
+            "country": "United States", "linkedin": "", "github": "", "website": "",
+            "current_company": "", "current_title": "", "years_experience": "",
+            "work_authorized": "", "needs_sponsorship": "", "willing_to_relocate": "",
+            "salary_expectation": "", "start_date": "", "how_heard": "LinkedIn",
+        },
+        "eeo": {                         # voluntary questions; "" = choose the form's "decline to answer"
+            "gender": "", "race": "", "hispanic_latino": "", "veteran": "", "disability": "",
+        },
+        "answers": {},                   # "part of a question": "your answer" - used on every form that asks it
     },
     "cleanup": {                         # used by  jobpilot cleanup
         "mail_since_days": 120,          # how far back your email is read again
@@ -3977,6 +4002,13 @@ def cmd_followups(args):
     jobpilot_followups.cmd_followups(args)
 
 
+def cmd_apply(args):
+    """Fill in (and with --submit, send) the employer's application form for prepared applications."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import jobpilot_apply
+    jobpilot_apply.cmd_apply(args)
+
+
 def cmd_cleanup(args):
     """Deep tidy-up: re-read email into the tracker, set unused resumes aside, start the job search list again."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -4082,6 +4114,15 @@ def main():
     p_follow.add_argument("--no-status-update", action="store_true",
                           help="Don't read your email replies into the tracker first")
     p_follow.set_defaults(func=cmd_followups)
+
+    p_apply = sub.add_parser("apply", help="Fill in the employer's application form in a browser (and send it with --submit)")
+    p_apply.add_argument("folders", nargs="*", help="Application folders (default: every Prepared application in the tracker)")
+    p_apply.add_argument("--submit", action="store_true", help="Press Submit too (default: fill in and stop for your review)")
+    p_apply.add_argument("--show", action="store_true", help="Show the browser windows instead of working hidden")
+    p_apply.add_argument("--parallel", type=int, help="Applications at the same time (default: apply.parallel)")
+    p_apply.add_argument("--limit", type=int, help="At most this many applications in this run")
+    p_apply.add_argument("--force", action="store_true", help="Also redo applications that were already sent")
+    p_apply.set_defaults(func=cmd_apply)
 
     p_clean = sub.add_parser("cleanup", help="Deep tidy-up: email into the tracker, unused resumes set aside, "
                                               "job search list started again")

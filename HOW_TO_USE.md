@@ -42,6 +42,7 @@ Everything the window does is a normal JobPilot command, so the documents, track
 | Command | What it does |
 |---|---|
 | `jobpilot status` | Updates the tracker from your Gmail replies: rejections, interviews, confirmations (see section 13) |
+| `jobpilot apply` | Fills in the employer's application form in a browser for your prepared applications; sends it with `--submit` (see section 13) |
 | `jobpilot cleanup` | Deep tidy-up: reads your email again into the tracker, sets unused resumes aside, starts the job search list again from now (see section 13) |
 | `jobpilot followups` | Writes follow-up emails for interviews and applications waiting on a recruiter, into `Job_Followup_Emails.xlsx` (see section 13) |
 | `jobpilot search` | Finds new jobs on several sites, lists them in Excel and creates applications (see section 16) |
@@ -422,6 +423,38 @@ Google's own page on app passwords: https://support.google.com/accounts/answer/1
 | `jobpilot status --recolor` | Only re-apply the row colors |
 
 **Before every job search.** `jobpilot search` runs this update first (setting `job_search.update_statuses_first`), so the search always works from your current application history. If Gmail isn't set up, or the tracker is open in Excel, the search says so and carries on. `jobpilot search --no-status-update` skips it once. In the window, use **Update statuses from email** on the Applications tab.
+
+### Applying automatically
+
+`jobpilot apply` opens the employer's application form in a browser, fills it in from your settings, uploads the resume and cover letter from the application folder, and stops. With `--submit` it also presses Submit, and marks the application **Applied** in the tracker when the site confirms it.
+
+**One-time setup:** `pip install playwright keyring` (it uses your installed Chrome).
+
+| Command | What it does |
+|---|---|
+| `jobpilot apply` | Every application with Status "Prepared" in the tracker: fill in, save a picture (`apply_review.png` in the folder), do not send |
+| `jobpilot apply --submit` | The same, and send |
+| `jobpilot apply "<folder>" --show` | One application, with the browser window visible |
+| `jobpilot apply --parallel 3 --limit 10` | Three at the same time, ten in all |
+
+**Start without `--submit`.** Look at the pictures of the first few forms before you let it send anything: an application goes to a real employer under your name.
+
+**Which sites.** Greenhouse, Lever and Ashby forms (no account needed) and Workday (needs an account; experimental). A LinkedIn posting is followed to the employer's own page. LinkedIn Easy Apply and any other site are reported as "apply by hand". The list is `apply.sites`.
+
+**Your answers.** Name, email, phone, city and LinkedIn come from your resume's contact line; work authorization and sponsorship from `work_authorization`. Everything else is in the `apply` settings:
+
+- `profile`: address, salary expectation, start date, years of experience and so on. A blank is simply not answered.
+- `eeo`: gender, race, Hispanic/Latino, veteran and disability. Type the answer as the forms word it (for example `"veteran": "I am not a protected veteran"`). **Left empty, JobPilot picks the form's own "decline to answer" choice.** It never guesses these.
+- `answers`: your own questions and answers, matched on part of the question: `"willing to work on-site": "Yes"`.
+- `accept_terms`: set to `true` to let it tick "I agree / I acknowledge" boxes (privacy notice, terms). Off by default, so such a form stops until you allow it.
+
+**Questions it cannot answer.** JobPilot never invents an answer. A required question with no answer stops that application (nothing is sent), and the question is added to `apply_questions.json`, next to your settings file, with the choices the form offered. Type your answer after `"answer"`, save, run `jobpilot apply` again: it is then used on every form that asks the same thing.
+
+**Sites that need an account** (Workday). In this order: a login JobPilot saved for that site before; then `apply.default_username` and `default_password`, if you set them; then a new account with your email and a new random password. The verification email is read from your Gmail (the same app password as `jobpilot status`). Passwords are kept in **Windows Credential Manager** (`password_store: "windows"`), encrypted for your Windows user; the tracker's **Accounts** tab lists the site and username. `password_store: "tracker"` writes the password itself into that tab as plain text: anyone who opens the file can read it, so prefer the first. Chrome's own password manager cannot be written to by a program.
+
+**What it will not do.** It does not solve CAPTCHAs or other robot checks: it stops and tells you to finish by hand (`--show` lets you take over in the window). It never applies twice to the same application (`--force` overrides).
+
+**How well it is tested.** The form filling, the account steps and the tracker update are tested in a real browser against stand-in pages. They have not been run against the live Greenhouse, Lever, Ashby or Workday sites, whose pages differ in details, so expect "Needs you" results at first and send those reports back to improve it.
 
 ### Cleanup
 

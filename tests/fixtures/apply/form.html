@@ -1,0 +1,40 @@
+<!doctype html><html><body>
+<h1>Senior SDET at Example Corp</h1>
+<form id="application_form">
+  <label for="first_name">First Name *</label><input id="first_name" required>
+  <label for="last_name">Last Name *</label><input id="last_name" required>
+  <label for="email">Email *</label><input id="email" type="email" required>
+  <label for="phone">Phone</label><input id="phone" type="tel">
+  <label for="resume">Resume/CV *</label><input id="resume" type="file" required>
+  <label for="cover">Cover Letter</label><input id="cover" type="file">
+  <label for="li">LinkedIn Profile</label><input id="li">
+  <label for="auth">Are you legally authorized to work in the United States? *</label>
+  <select id="auth" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+  <label for="spon">Will you now or in the future require sponsorship for employment visa status? *</label>
+  <select id="spon" required><option value="">Select...</option><option>Yes</option><option>No</option></select>
+  <fieldset><legend>Are you willing to work on-site in Plano three days a week? *</legend>
+    <label><input type="radio" name="onsite" value="y" required> Yes</label>
+    <label><input type="radio" name="onsite" value="n"> No</label></fieldset>
+  <label for="why">Why do you want to work at Example Corp? *</label><textarea id="why" required></textarea>
+  <label for="gender">Gender</label>
+  <select id="gender"><option value="">Select...</option><option>Male</option><option>Female</option><option>Decline To Self Identify</option></select>
+  <label for="race">Race / Ethnicity</label>
+  <select id="race"><option value="">Select...</option><option>Asian</option><option>White</option><option>I don't wish to answer</option></select>
+  <label for="dis">Disability Status</label>
+  <select id="dis"><option value="">Select...</option><option>Yes, I have a disability</option><option>No, I do not have a disability</option><option>I do not want to answer</option></select>
+  <label><input id="agree" type="checkbox" required> I acknowledge the privacy policy *</label>
+  <button type="submit">Submit Application</button>
+</form>
+<div id="done" style="display:none">Thank you for applying. Your application has been received.</div>
+<script>
+document.getElementById('application_form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const v = id => document.getElementById(id).value;
+  const data = {first: v('first_name'), last: v('last_name'), email: v('email'), phone: v('phone'), li: v('li'),
+    resume: (document.getElementById('resume').files[0] || {}).name || '', cover: (document.getElementById('cover').files[0] || {}).name || '',
+    auth: v('auth'), spon: v('spon'), why: v('why'), gender: v('gender'), race: v('race'), dis: v('dis'),
+    onsite: (document.querySelector('input[name=onsite]:checked') || {}).value || '', agree: document.getElementById('agree').checked};
+  await fetch('/record', {method: 'POST', body: JSON.stringify(data)});
+  ev.target.style.display = 'none'; document.getElementById('done').style.display = 'block';
+});
+</script></body></html>

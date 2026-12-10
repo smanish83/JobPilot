@@ -1,0 +1,29 @@
+<!doctype html><html><body>
+<div id="signin"><h2>Sign In</h2>
+  <label for="u">Email Address</label><input id="u" type="text">
+  <label for="p">Password</label><input id="p" type="password">
+  <button id="go">Sign In</button> <a href="#" id="new">Create Account</a><div id="err"></div></div>
+<div id="create" style="display:none"><h2>Create Account</h2>
+  <label for="cu">Email Address</label><input id="cu" type="text">
+  <label for="cp">Password</label><input id="cp" type="password">
+  <label for="cv">Verify New Password</label><input id="cv" type="password">
+  <button id="mk">Create Account</button></div>
+<form id="p1" style="display:none"><h2>My Information</h2>
+  <label for="fn">First Name *</label><input id="fn" required>
+  <label for="ln">Last Name *</label><input id="ln" required>
+  <label for="cvfile">Resume *</label><input id="cvfile" type="file" required>
+  <button type="button" id="n1">Save and Continue</button></form>
+<form id="p2" style="display:none"><h2>Application Questions</h2>
+  <label for="q">Are you legally authorized to work in the United States? *</label>
+  <select id="q" required><option value="">Select One</option><option>Yes</option><option>No</option></select>
+  <button type="button" id="sub">Submit</button></form>
+<div id="done" style="display:none">Your application has been submitted.</div>
+<script>
+const $ = id => document.getElementById(id), show = id => { for (const x of ['signin', 'create', 'p1', 'p2', 'done']) $(x).style.display = x === id ? 'block' : 'none'; };
+const post = (what, data) => fetch('/' + what, {method: 'POST', body: JSON.stringify(data)}).then(r => r.json());
+$('go').onclick = async () => { const r = await post('login', {u: $('u').value, p: $('p').value}); if (r.ok) show('p1'); else $('err').textContent = 'Invalid email or password'; };
+$('new').onclick = () => show('create');
+$('mk').onclick = async () => { if ($('cp').value !== $('cv').value) return; await post('create', {u: $('cu').value, p: $('cp').value}); show('signin'); };
+$('n1').onclick = () => { if ($('fn').value && $('ln').value && $('cvfile').files.length) show('p2'); };
+$('sub').onclick = async () => { await post('record', {first: $('fn').value, auth: $('q').value}); show('done'); };
+</script></body></html>

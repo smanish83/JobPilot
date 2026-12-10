@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+"""jobpilot apply: fills in (and, when you allow it, submits) the employer's application form in a browser.
+
+    jobpilot apply                      every "Prepared" application in the tracker
+    jobpilot apply "<folder>" ...       only these applications
+    jobpilot apply --submit             press Submit as well (default: fill, take a picture, stop for your review)
+    jobpilot apply --show               show the browser windows instead of working hidden (headless)
+    jobpilot apply --parallel 3         how many applications at the same time
+
+What it will and will not do
+  * Answers come from YOUR settings (apply.profile, apply.eeo, apply.answers) and from apply_questions.json.
+    It never makes an answer up. A required question it has no answer for stops that application; the question is
+    written to apply_questions.json, you type the answer once, and the next run uses it everywhere.
+  * Race, gender, veteran and disability questions: your apply.eeo values; left empty, it picks the form's own
+    "decline to answer" choice.
+  * Sites that need an account: it tries apply.default_username / default_password first, then creates an account
+    with your email and a new generated password, and reads the verification email from your Gmail.
+  * It does NOT solve CAPTCHAs or other "are you a robot" checks. It stops and tells you to finish by hand.
+  * LinkedIn Easy Apply is not automated (it needs your LinkedIn login and LinkedIn forbids it).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import string
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import jobpilot as jp
+
+DEFAULTS = jp.DEFAULT_SETTINGS.get("apply", {})
+RESULT_FILE, PICTURE = "apply_result.json", "apply_review.png"
+_lock = threading.Lock()
+
+DECLINE = (r"decline|prefer not|do(n'?t| not) (wish|want|care)|not to (answer|disclose|say|identify|specify)"
+           r"|choose not|rather not|no answer")
+CAPTCHA = ('iframe[src*="recaptcha/api2/bframe"], iframe[src*="hcaptcha.com"][src*="challenge"], '
+           'iframe[src*="challenges.cloudflare.com"], #px-captcha, .g-recaptcha:not([data-size="invisible"])')
+SUCCESS = (r"application (has been |was )?(submitted|received|sent)|thank(s| you) for (applying|your (application|interest))"
+           r"|we('ve| have) received your application|successfully (applied|submitted)")
+
+SITES = {  # host pattern -> site name
+    "greenhouse": r"(^|\.)greenhouse\.io$", "lever": r"(^|\.)lever\.co$", "ashby": r"(^|\.)ashbyhq\.com$",
+    "workday": r"(^|\.)myworkdayjobs\.com$",
+}
+ACCOUNT_SITES = {"workday"}
+
+# label on the form -> which of your answers fits. First match wins; apply.answers always comes before these.
+RULES = [
+    (r"first name|given name|forename", "first_name"), (r"last name|family name|surname", "last_name"),
+    (r"^(full |legal |your )?name\b", "full_name"), (r"e-?mail", "email"), (r"phone|mobile|telephone", "phone"),
+    (r"linkedin", "linkedin"), (r"github", "github"), (r"portfolio|website|personal site", "website"),
+    (r"current (company|employer|organi[sz]ation)|^(company|organi[sz]ation|org)$", "current_company"),
+    (r"current (job )?(title|role|position)|^(job )?title$", "current_title"),
+    (r"street|address( line)? ?1|^address$", "address"), (r"zip|postal", "zip"), (r"\bcountry\b", "country"),
+    (r"\bstate\b|province", "state"), (r"\bcity\b", "city"),
+    (r"location|where are you (currently )?(located|based)|where do you live", "location"),
+    (r"sponsor", "needs_sponsorship"),
+    (r"(authori[sz]ed|eligible|legally (able|permitted)|right) to work|work authori[sz]ation", "work_authorized"),
+    (r"relocat", "willing_to_relocate"),
+    (r"salary|compensation|pay (expectation|requirement)|desired pay", "salary_expectation"),
+    (r"^(total |overall )?(number of )?years of (professional |relevant |work |overall |total )*experience\W*$", "years_experience"),
+    (r"notice period|when can you start|start date|earliest .*start", "start_date"),
+    (r"how did you (hear|find|learn)|where did you (hear|find)", "how_heard"),
+    (r"\bgender\b|\bsex\b", "eeo.gender"), (r"hispanic|latin[oax]", "eeo.hispanic_latino"),
+    (r"\brace\b|ethnic", "eeo.race"), (r"veteran", "eeo.veteran"), (r"disab", "eeo.disability"),
+]
+CONSENT = r"\bI (agree|acknowledge|consent|certify|understand|have read)|privacy (policy|notice)|terms (of|and)"
+
+
+# ---------------------------------------------------------------------------
+# Your answers
+# ---------------------------------------------------------------------------
+def settings() -> dict:
+    return jp._merge(DEFAULTS, jp.SETTINGS.get("apply") or {})
+
+
+def profile(cfg: dict, data: dict | None = None) -> dict:
+    """apply.profile, with blanks filled from what your resume and settings already say."""
+    p = {k: str(v).strip() for k, v in (cfg.get("profile") or {}).items()}
+    data = data or {}
+    contact = [c.strip() for c in str(data.get("contact") or "").split("|")]
+    name = str(data.get("name") or "").split()
+    guess = {
+        "first_name": name[0] if name else "", "last_name": name[-1] if len(name) > 1 else "",
+        "email": next((c for c in contact if re.fullmatch(r"[^@\s]+@[^@\s]+\.\w+", c)), ""),
+        "phone": next((c for c in contact if re.fullmatch(r"[+()\d][\d\s().-]{6,}", c)), ""),
+        "linkedin": next((c for c in contact if "linkedin.com" in c.lower()), ""),
+        "github": next((c for c in contact if "github.com" in c.lower()), ""),
+        "location": next((c for c in contact if re.fullmatch(r"[A-Za-z .'-]+,\s*[A-Z]{2}", c)), ""),
+        "country": "United States", "how_heard": "LinkedIn",
+    }
+    auth = str(jp.cfg("work_authorization") or "").lower()
+    if "authorized" in auth or "citizen" in auth:
+        guess["work_authorized"] = "Yes"
+    if re.search(r"no (visa )?sponsorship", auth):
+        guess["needs_sponsorship"] = "No"
+    for key, value in guess.items():
+        if not p.get(key):
+            p[key] = value
+    if p.get("location") and "," in p["location"]:
+        city, state = [x.strip() for x in p["location"].split(",", 1)]
+        p["city"] = p.get("city") or city
+        p["state"] = p.get("state") or state
+    p["full_name"] = p.get("full_name") or f"{p.get('first_name', '')} {p.get('last_name', '')}".strip()
+    return p
+
+
+def norm(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[*:?]+", " ", str(text or ""))).strip().lower()
+
+
+def questions_file() -> Path:
+    return jp.SETTINGS_FILE.parent / "apply_questions.json"       # next to your settings file
+
+
+def load_questions() -> dict:
+    try:
+        return json.loads(questions_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def note_question(label: str, options: list[str], company: str, required: bool):
+    """A question with no answer goes into apply_questions.json for you to answer once."""
+    with _lock:
+        known = load_questions()
+        entry = known.setdefault(norm(label), {"question": label.strip(), "answer": "", "options": [], "asked_by": []})
+        entry["options"] = sorted(set(entry.get("options") or []) | set(options))[:40]
+        entry["required"] = bool(entry.get("required") or required)
+        if company and company not in entry["asked_by"]:
+            entry["asked_by"].append(company)
+        questions_file().parent.mkdir(parents=True, exist_ok=True)
+        questions_file().write_text(json.dumps(known, indent=2), encoding="utf-8")
+
+
+def your_answer(label: str, cfg: dict, prof: dict) -> tuple[str | None, bool]:
+    """(answer or None, is it an equal-opportunity question). Your own answers first, then the built-in rules."""
+    key = norm(label)
+    for question, answer in (cfg.get("answers") or {}).items():
+        if str(answer).strip() and norm(question) and norm(question) in key:
+            return str(answer).strip(), False
+    saved = load_questions().get(key) or {}
+    if str(saved.get("answer") or "").strip():
+        return str(saved["answer"]).strip(), False
+    for pattern, field in RULES:
+        if re.search(pattern, key, re.I):
+            if field.startswith("eeo."):
+                return str((cfg.get("eeo") or {}).get(field[4:]) or "").strip(), True
+            return (prof.get(field) or None), False
+    return None, False
+
+
+def pick_option(answer: str, options: list[str], eeo: bool = False) -> str | None:
+    """The form's own choice that says what your answer says; for an unanswered equal-opportunity question, the
+    form's "decline to answer" choice."""
+    real = [o for o in options if o.strip() and not re.fullmatch(r"(please )?(select|choose)( one| an option)?\W*|-+", o.strip(), re.I)]
+    if eeo and not answer:
+        return next((o for o in real if re.search(DECLINE, o, re.I)), None)
+    want = norm(answer)
+    if not want:
+        return None
+    for test in (lambda o: norm(o) == want, lambda o: norm(o).startswith(want + " ") or norm(o).startswith(want + ","),
+                 lambda o: want in norm(o) and len(want) > 3, lambda o: norm(o) in want and len(norm(o)) > 3):
+        hit = next((o for o in real if test(o)), None)
+        if hit:
+            return hit
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Reading and filling a form
+# ---------------------------------------------------------------------------
+FIELDS_JS = r"""
+() => {
+  const txt = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
+  const shown = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect();
+                       return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
+  const labelOf = e => {
+    if (e.id) { const l = document.querySelector('label[for="' + CSS.escape(e.id) + '"]'); if (l) return txt(l); }
+    const wrap = e.closest('label'); if (wrap) return txt(wrap);
+    const by = e.getAttribute('aria-labelledby');
+    if (by) { const t = by.split(/\s+/).map(i => txt(document.getElementById(i))).join(' ').trim(); if (t) return t; }
+    return e.getAttribute('aria-label') || e.getAttribute('placeholder') || e.name || '';
+  };
+  const groupLabel = e => {
+    const f = e.closest('fieldset'); if (f) { const l = f.querySelector('legend'); if (l && txt(l)) return txt(l); }
+    const g = e.closest('[role=radiogroup],[role=group]');
+    if (g) { const by = g.getAttribute('aria-labelledby'); if (by && txt(document.getElementById(by))) return txt(document.getElementById(by));
+             if (g.getAttribute('aria-label')) return g.getAttribute('aria-label'); }
+    return '';
+  };
+  const need = (e, label) => e.required || e.getAttribute('aria-required') === 'true' || /\*\s*$/.test(label)
+                             || !!e.closest('.required,[data-required="true"]');
+  const out = [], groups = {};
+  let n = 0;
+  for (const old of document.querySelectorAll('[data-jp]')) old.removeAttribute('data-jp');   // marks from the page before
+  for (const e of document.querySelectorAll('input, select, textarea')) {
+    const t = (e.tagName === 'INPUT' ? (e.type || 'text') : e.tagName).toLowerCase();
+    if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(t) || e.disabled) continue;
+    if (t !== 'file' && t !== 'radio' && t !== 'checkbox' && !shown(e)) continue;
+    if (t === 'radio' || (t === 'checkbox' && e.name && document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(e.name) + '"]').length > 1)) {
+      const key = t + ':' + (e.name || groupLabel(e));
+      if (!groups[key]) { groups[key] = { kind: t, label: groupLabel(e) || e.name || '', required: false, options: [], ids: [], filled: false };
+                          out.push(groups[key]); }
+      const g = groups[key], id = 'jp' + (n++);
+      e.setAttribute('data-jp', id); g.ids.push(id); g.options.push(labelOf(e));
+      g.required = g.required || need(e, g.label); g.filled = g.filled || e.checked;
+      continue;
+    }
+    const id = 'jp' + (n++), label = labelOf(e);
+    e.setAttribute('data-jp', id);
+    const combo = t !== 'select' && (e.getAttribute('role') === 'combobox' || e.getAttribute('aria-autocomplete') === 'list');
+    out.push({ kind: combo ? 'combo' : (t === 'select' ? 'select' : t === 'textarea' ? 'textarea' : t), id, label,
+               required: need(e, label), filled: t === 'checkbox' ? e.checked : !!e.value,
+               options: t === 'select' ? [...e.options].map(o => o.textContent.trim()) : [] });
+  }
+  return out;
+}
+"""
+
+
+def fill_form(page, cfg: dict, prof: dict, files: dict, company: str) -> list[str]:
+    """Fills every field it has an answer for. Returns what stops this form from being sent: required questions
+    without an answer (also written to apply_questions.json)."""
+    missing = []
+    for f in page.evaluate(FIELDS_JS):
+        label, kind = f["label"], f["kind"]
+        at = lambda i=None: f'[data-jp="{i or f.get("id")}"]'
+        try:
+            if kind == "file":
+                which = "cover_letter" if re.search(r"cover", label, re.I) else "resume"
+                if files.get(which) and (which == "resume" or f["required"] or re.search(r"cover", label, re.I)):
+                    page.set_input_files(at(), str(files[which]))
+                elif f["required"] and not f["filled"]:
+                    missing.append(label or "file upload")
+                continue
+            if kind == "checkbox":
+                if re.search(CONSENT, label, re.I):
+                    if cfg.get("accept_terms"):
+                        page.check(at(), force=True)
+                    elif f["required"]:
+                        missing.append(f"consent box (set apply.accept_terms to true): {label[:90]}")
+                continue
+            answer, eeo = your_answer(label, cfg, prof)
+            if kind in ("select", "radio"):
+                choice = pick_option(answer or "", f["options"], eeo)
+                if choice is None:
+                    if f["required"] and not f["filled"]:
+                        missing.append(label)
+                        note_question(label, f["options"], company, True)
+                    elif not eeo and not f["filled"]:
+                        note_question(label, f["options"], company, False)
+                    continue
+                if kind == "select":
+                    page.select_option(at(), label=choice)
+                else:
+                    page.check(at(f["ids"][f["options"].index(choice)]), force=True)
+                continue
+            if kind == "combo":
+                if not answer and not eeo:
+                    if f["required"] and not f["filled"]:
+                        missing.append(label)
+                        note_question(label, [], company, True)
+                    continue
+                page.click(at())
+                if answer:
+                    page.fill(at(), answer[:40])
+                page.wait_for_timeout(400)
+                options = [o.strip() for o in page.locator('[role="option"]:visible').all_inner_texts()]
+                choice = pick_option(answer or "", options, eeo)
+                if choice is None:
+                    page.keyboard.press("Escape")
+                    page.fill(at(), "")
+                    if f["required"]:
+                        missing.append(label)
+                        note_question(label, options, company, True)
+                    continue
+                page.locator('[role="option"]:visible', has_text=choice).first.click()
+                continue
+            if answer:                                     # plain text, email, tel, number, textarea
+                if not f["filled"] or kind != "textarea":
+                    page.fill(at(), answer)
+            elif f["required"] and not f["filled"]:
+                missing.append(label)
+                note_question(label, [], company, True)
+        except Exception as err:                           # one odd field must not lose the rest of the form
+            if f["required"]:
+                missing.append(f"{label} (could not be filled: {str(err).splitlines()[0][:80]})")
+    return missing
+
+
+# ---------------------------------------------------------------------------
+# Passwords and accounts
+# ---------------------------------------------------------------------------
+def new_password() -> str:
+    alphabet = string.ascii_letters + string.digits
+    core = "".join(secrets.choice(alphabet) for _ in range(16))
+    return f"{secrets.choice(string.ascii_uppercase)}{secrets.choice(string.ascii_lowercase)}{core}{secrets.choice(string.digits)}{secrets.choice('!#$%*+-?@')}"
+
+
+def save_login(cfg: dict, site: str, username: str, password: str) -> str:
+    """Keeps a job-site login. apply.password_store: "windows" = Windows Credential Manager (through the keyring
+    package; encrypted for your Windows user); "tracker" = written into the tracker's Accounts tab as plain text."""
+    store = str(cfg.get("password_store") or "windows").lower()
+    where = ""
+    if store != "tracker":
+        try:
+            import keyring
+            keyring.set_password(f"JobPilot:{site}", username, password)
+            keyring.set_password("JobPilot:sites", site, username)       # so the username can be found again
+            where = "Windows Credential Manager"
+        except Exception as err:
+            where = f"NOT SAVED in the password store ({err}); written to the tracker instead"
+            store = "tracker"
+    _accounts_row(site, username, password if store == "tracker" else "", where or "the tracker (plain text)")
+    return where or "the tracker's Accounts tab"
+
+
+def saved_login(cfg: dict, site: str) -> tuple[str, str] | None:
+    try:
+        import keyring
+        user = keyring.get_password("JobPilot:sites", site)
+        secret = keyring.get_password(f"JobPilot:{site}", user) if user else None
+        if user and secret:
+            return user, secret
+    except Exception:
+        pass
+    return None
+
+
+def _accounts_row(site: str, username: str, password: str, where: str):
+    """One line per job site in the tracker's Accounts tab (the password only when you chose the tracker)."""
+    tracker = jp.OUTPUT_DIR.resolve().parent / jp.TRACKER_NAME
+    if not tracker.exists():
+        return
+    with _lock:
+        try:
+            from openpyxl import load_workbook
+            book = load_workbook(tracker)
+            ws = book["Accounts"] if "Accounts" in book.sheetnames else book.create_sheet("Accounts")
+            if ws.max_row == 1 and not ws.cell(1, 1).value:
+                for c, head in enumerate(["Site", "Username", "Password", "Kept in", "Created"], 1):
+                    ws.cell(1, c, head)
+            row = next((r for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value == site), ws.max_row + 1)
+            for c, value in enumerate([site, username, password, where, datetime.now().strftime("%Y-%m-%d %H:%M")], 1):
+                ws.cell(row, c, value)
+            book.save(tracker)
+        except Exception as err:
+            print(f"  Could not note the {site} account in the tracker ({err}).")
+
+
+def email_code_or_link(sender_hint: str, since: datetime, wait_seconds: int = 120) -> tuple[str, str]:
+    """(code, link) from the newest email that arrived after `since` and mentions the site: the verification code
+    and/or the confirm link. Reads your Gmail with the same app password as  jobpilot status."""
+    import email
+    import imaplib
+    address, secret = os.environ.get("JOBSTATUS_GMAIL_ADDRESS"), os.environ.get("JOBSTATUS_GMAIL_APP_PASSWORD")
+    if not (address and secret):
+        return "", ""
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        try:
+            box = imaplib.IMAP4_SSL("imap.gmail.com")
+            box.login(address, secret)
+            box.select("INBOX")
+            _, found = box.search(None, f'(SINCE "{since:%d-%b-%Y}")')
+            for num in reversed(found[0].split()[-25:]):
+                _, raw = box.fetch(num, "(RFC822)")
+                msg = email.message_from_bytes(raw[0][1])
+                try:
+                    when = email.utils.parsedate_to_datetime(msg.get("Date")) if msg.get("Date") else None
+                except (TypeError, ValueError):
+                    when = None
+                if when and when.timestamp() < since.timestamp() - 120:   # older than this application: not ours
+                    continue
+                body = ""
+                for part in msg.walk():
+                    if part.get_content_type() in ("text/plain", "text/html"):
+                        body += (part.get_payload(decode=True) or b"").decode(part.get_content_charset() or "utf-8", "replace")
+                head = f"{msg.get('From', '')} {msg.get('Subject', '')}"
+                if sender_hint.lower() not in (head + body[:3000]).lower():
+                    continue
+                code = re.search(r"(?<![\w/=-])(\d{6,8}|[A-Z0-9]{8})(?![\w/=-])", re.sub(r"<[^>]+>", " ", body))
+                link = re.search(r'https?://[^\s"\'<>]*(verif|confirm|activate|validate)[^\s"\'<>]*', body, re.I)
+                if code or link:
+                    box.logout()
+                    return (code.group(1) if code else ""), (link.group(0).replace("&amp;", "&") if link else "")
+            box.logout()
+        except Exception:
+            pass
+        time.sleep(8)
+    return "", ""
+
+
+def click_text(page, pattern: str, roles=("button", "link")) -> bool:
+    for role in roles:
+        target = page.get_by_role(role, name=re.compile(pattern, re.I)).first
+        try:
+            if target.count() and target.is_visible():
+                target.click()
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def sign_in_or_create(page, cfg: dict, prof: dict, site: str) -> str:
+    """On a site that wants an account: "" when signed in, otherwise why not. Order: a login JobPilot saved for
+    this site, then apply.default_username / default_password, then a new account with a generated password."""
+    def has_password_box():
+        return page.locator('input[type="password"]:visible').count() > 0
+
+    def try_login(user: str, secret: str) -> bool:
+        if not has_password_box():
+            click_text(page, r"^(sign in|log ?in)$")
+            page.wait_for_timeout(800)
+        if not has_password_box():
+            return False
+        page.locator('input[type="email"]:visible, input[type="text"]:visible').first.fill(user)
+        page.locator('input[type="password"]:visible').first.fill(secret)
+        if not click_text(page, r"^(sign in|log ?in|submit|continue)$", roles=("button",)):
+            page.keyboard.press("Enter")
+        page.wait_for_timeout(2500)
+        return not has_password_box()
+
+    page.wait_for_timeout(1000)
+    if not has_password_box() and not page.get_by_role("link", name=re.compile(r"sign in|create account", re.I)).count() \
+            and not page.get_by_role("button", name=re.compile(r"sign in|create account", re.I)).count():
+        return ""                                          # no account asked for
+    email_address = prof.get("email", "")
+    tries = [saved_login(cfg, site)]
+    if str(cfg.get("default_password") or "").strip():
+        tries.append((str(cfg.get("default_username") or "").strip() or email_address, str(cfg["default_password"])))
+    for login in [t for t in tries if t]:
+        if try_login(*login):
+            return ""
+    if not cfg.get("create_accounts", True):
+        return "the site needs an account and apply.create_accounts is off"
+    if not click_text(page, r"create (an )?account|sign up|register|new user"):
+        return "the site needs an account, and no way to create one was found"
+    page.wait_for_timeout(1200)
+    boxes = page.locator('input[type="password"]:visible')
+    if not boxes.count():
+        return "the create-account form was not understood"
+    secret, started = new_password(), datetime.now()
+    page.locator('input[type="email"]:visible, input[type="text"]:visible').first.fill(email_address)
+    for i in range(boxes.count()):
+        boxes.nth(i).fill(secret)
+    box = page.locator('input[type="checkbox"]:visible')
+    if box.count() and cfg.get("accept_terms"):
+        box.first.check(force=True)
+    if page.locator(CAPTCHA).count():
+        return "the site shows a robot check (CAPTCHA) on account creation: create the account by hand"
+    if not click_text(page, r"create (an )?account|sign up|register|submit|continue", roles=("button",)):
+        page.keyboard.press("Enter")
+    where = save_login(cfg, site, email_address, secret)   # saved before anything else can go wrong
+    print(f"    new account on {site} for {email_address}; password kept in {where}")
+    page.wait_for_timeout(3000)
+    if re.search(r"verif|confirm your e-?mail|check your (e-?mail|inbox)|activation", page.inner_text("body")[:4000], re.I):
+        code, link = email_code_or_link(site.split(".")[0], started)
+        if link:
+            page.goto(link)
+        elif code and page.locator('input:visible').count():
+            page.locator('input:visible').first.fill(code)
+            page.keyboard.press("Enter")
+        else:
+            return "the site sent a verification email that could not be read (is Gmail set up for jobpilot status?)"
+        page.wait_for_timeout(2500)
+    if has_password_box() and not try_login(email_address, secret):
+        return "the new account could not be signed in to"
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# One application
+# ---------------------------------------------------------------------------
+def site_name(url: str) -> str:
+    host = (urlparse(url).netloc or "").lower().split(":")[0]
+    return next((name for name, pattern in SITES.items() if re.search(pattern, host)), "")
+
+
+def apply_address(url: str) -> str:
+    """Where the form is. A LinkedIn posting is followed to the employer's own page; Easy Apply has none."""
+    if "linkedin.com" in url:
+        try:
+            import requests
+            page = requests.get(url, headers=jp.HEADERS, timeout=30).text
+            hit = re.search(r'externalApply/\d+\?url=([^"&<\s]+)', page)
+            url = unquote(hit.group(1)) if hit else ""
+        except Exception:
+            return ""
+    if not url:
+        return ""
+    site, parts = site_name(url), urlparse(url)
+    if site == "lever" and not parts.path.rstrip("/").endswith("/apply"):
+        return url.split("?")[0].rstrip("/") + "/apply"
+    if site == "ashby" and not parts.path.rstrip("/").endswith("/application"):
+        return url.split("?")[0].rstrip("/") + "/application"
+    return url
+
+
+def documents(folder: Path, data: dict) -> dict:
+    """The resume (and cover letter) to upload: PDF when there is one, else Word."""
+    stems = data.get("files") or {}
+    out = {}
+    for kind in ("resume", "cover_letter"):
+        names = [f"{stems.get(kind)}.pdf", f"{stems.get(kind)}.docx"] if stems.get(kind) else []
+        hit = next((folder / n for n in names if (folder / n).exists()), None)
+        if not hit:
+            word = "cover" if kind == "cover_letter" else "resume"
+            hit = next((p for ext in ("pdf", "docx") for p in sorted(folder.glob(f"*.{ext}"))
+                        if word in p.name.lower() and ("cover" in p.name.lower()) == (kind == "cover_letter")), None)
+        if hit:
+            out[kind] = hit
+    return out
+
+
+def apply_one(browser, folder: Path, cfg: dict, submit: bool) -> dict:
+    """Fills one application. status: Submitted | Ready for review | Needs you | Skipped | Failed."""
+    result = {"folder": folder.name, "status": "Failed", "detail": "", "site": "", "when": datetime.now().isoformat(timespec="seconds")}
+    try:
+        data = json.loads((folder / "content.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {**result, "status": "Skipped", "detail": "no content.json in this folder"}
+    company = str(data.get("company") or folder.name)
+    result["company"], result["title"] = company, str(data.get("job_title") or "")
+    files = documents(folder, data)
+    if "resume" not in files:
+        return {**result, "status": "Skipped", "detail": "no resume file in this folder"}
+    source = str(data.get("source") or "")
+    if not source.lower().startswith("http"):
+        return {**result, "status": "Skipped", "detail": "this application has no job link (it was made from pasted text)"}
+    address = apply_address(source)
+    site = site_name(address) if address else ""
+    result["site"], result["url"] = site, address
+    if not address:
+        return {**result, "status": "Needs you", "detail": "no outside application page found (LinkedIn Easy Apply?): apply by hand"}
+    if not site or site not in [str(s).lower() for s in cfg.get("sites") or []]:
+        return {**result, "status": "Needs you", "detail": f"{urlparse(address).netloc} is not a site JobPilot can fill in yet: apply by hand"}
+    prof = profile(cfg, data)
+    context = browser.new_context(accept_downloads=False, viewport={"width": 1280, "height": 1600})
+    page = context.new_page()
+    try:
+        page.goto(address, wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(1500)
+        if re.search(r"no longer (open|available|accepting)|position (has been |is )?(filled|closed)|job not found|page not found",
+                     page.inner_text("body")[:3000], re.I):
+            return {**result, "status": "Skipped", "detail": "the posting is closed"}
+        if not page.locator("input[type=file], input[type=email], input[name*=name i]").count():
+            click_text(page, r"^apply( now| for this job| manually)?$")
+            page.wait_for_timeout(1500)
+        if site in ACCOUNT_SITES:
+            problem = sign_in_or_create(page, cfg, prof, urlparse(address).netloc)
+            if problem:
+                return {**result, "status": "Needs you", "detail": problem}
+        missing, sent = [], False
+        for step in range(8):                              # account sites ask over several pages
+            page.wait_for_timeout(800)
+            missing = fill_form(page, cfg, prof, files, company)
+            page.screenshot(path=str(folder / PICTURE), full_page=True)
+            if missing:
+                break
+            if site in ACCOUNT_SITES and click_text(page, r"^(save and continue|next|continue)$", roles=("button",)):
+                continue
+            if not submit:
+                return {**result, "status": "Ready for review",
+                        "detail": f"filled in, not sent: look at {PICTURE}, then run again with --submit"}
+            if page.locator(CAPTCHA).count():
+                return {**result, "status": "Needs you", "detail": "the site shows a robot check (CAPTCHA): finish by hand"}
+            started = datetime.now()
+            if not click_text(page, r"^submit( application| your application)?$|^send application$|^apply$", roles=("button",)):
+                return {**result, "status": "Needs you", "detail": "the Submit button was not found: finish by hand"}
+            page.wait_for_timeout(4000)
+            body = page.inner_text("body")[:6000]
+            if re.search(r"(security|verification) code", body, re.I) and not re.search(SUCCESS, body, re.I):
+                code, _ = email_code_or_link(site, started)
+                if not code:
+                    return {**result, "status": "Needs you", "detail": "the site emailed a security code that could not be read"}
+                boxes = page.locator('input[maxlength="1"]:visible')
+                if boxes.count() >= len(code):
+                    for i, ch in enumerate(code):
+                        boxes.nth(i).fill(ch)
+                else:
+                    page.locator("input:visible").last.fill(code)
+                click_text(page, r"submit|verify|continue", roles=("button",))
+                page.wait_for_timeout(4000)
+                body = page.inner_text("body")[:6000]
+            page.screenshot(path=str(folder / PICTURE), full_page=True)
+            if re.search(SUCCESS, body, re.I):
+                sent = True
+            elif page.locator(CAPTCHA).count():
+                return {**result, "status": "Needs you", "detail": "the site asked for a robot check (CAPTCHA) on sending: finish by hand"}
+            else:
+                return {**result, "status": "Needs you",
+                        "detail": f"sent, but the site did not confirm it: check {PICTURE} and your email before applying again"}
+            break
+        if sent:
+            return {**result, "status": "Submitted", "detail": f"sent on {site}; the site confirmed it"}
+        return {**result, "status": "Needs you",
+                "detail": "no answer for: " + "; ".join(m[:70] for m in missing[:6])
+                          + (f" (+{len(missing) - 6} more)" if len(missing) > 6 else "") + ". Fill them in apply_questions.json"}
+    except Exception as err:
+        try:
+            page.screenshot(path=str(folder / PICTURE), full_page=True)
+        except Exception:
+            pass
+        return {**result, "status": "Failed", "detail": str(err).splitlines()[0][:160]}
+    finally:
+        context.close()
+
+
+def mark_applied(folder_name: str, site: str):
+    """Tracker: Status -> Applied and today's date, for an application the site confirmed."""
+    tracker = jp.OUTPUT_DIR.resolve().parent / jp.TRACKER_NAME
+    if not tracker.exists():
+        return
+    with _lock:
+        try:
+            from openpyxl import load_workbook
+            book = load_workbook(tracker)
+            ws = book["Applications"] if "Applications" in book.sheetnames else book.active
+            head = {str(c.value): i for i, c in enumerate(ws[1], 1) if c.value}
+            for r in range(2, ws.max_row + 1):
+                if str(ws.cell(r, head.get("Folder", 1)).value or "") == folder_name:
+                    if "Status" in head and str(ws.cell(r, head["Status"]).value or "Prepared") == "Prepared":
+                        ws.cell(r, head["Status"], "Applied")
+                    if "Date Applied" in head and not ws.cell(r, head["Date Applied"]).value:
+                        ws.cell(r, head["Date Applied"], date.today())
+                    if "Notes" in head:
+                        old = str(ws.cell(r, head["Notes"]).value or "")
+                        ws.cell(r, head["Notes"], (old + " | " if old else "") + f"Sent by JobPilot on {site}, {date.today()}")
+                    break
+            book.save(tracker)
+        except Exception as err:
+            print(f"  Could not update the tracker for {folder_name} ({err}). Is it open in Excel?")
+
+
+def prepared_folders() -> list[Path]:
+    """Applications on the tracker with Status "Prepared" whose folder is still in applications\\."""
+    tracker = jp.OUTPUT_DIR.resolve().parent / jp.TRACKER_NAME
+    if not tracker.exists():
+        return []
+    from openpyxl import load_workbook
+    book = load_workbook(tracker, read_only=True)
+    ws = book["Applications"] if "Applications" in book.sheetnames else book.active
+    rows = ws.iter_rows(values_only=True)
+    head = [str(c or "") for c in next(rows, [])]
+    out = []
+    if "Folder" in head and "Status" in head:
+        for r in rows:
+            name, status = r[head.index("Folder")], r[head.index("Status")]
+            if name and str(status or "") == "Prepared" and (jp.OUTPUT_DIR / str(name) / "content.json").exists():
+                out.append(jp.OUTPUT_DIR / str(name))
+    book.close()
+    return out
+
+
+def run_apply(folders: list[Path], submit: bool | None = None, show: bool = False, parallel: int | None = None,
+              force: bool = False, limit: int | None = None) -> list[dict]:
+    cfg = settings()
+    submit = bool(cfg.get("submit")) if submit is None else submit
+    todo = []
+    for folder in folders:
+        try:
+            done = json.loads((folder / RESULT_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            done = {}
+        if done.get("status") == "Submitted" and not force:
+            print(f"  already sent: {folder.name} ({done.get('when', '')[:10]})")
+            continue
+        todo.append(folder)
+    todo = todo[:limit] if limit else todo
+    if not todo:
+        print("Nothing to apply to.")
+        return []
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise SystemExit("jobpilot apply needs the browser driver. Run once:  pip install playwright keyring")
+    workers = max(1, min(int(parallel or cfg.get("parallel") or 1), 6, len(todo)))
+    print(f"JobPilot apply: {len(todo)} application(s), {workers} at a time, "
+          f"{'SENDING them' if submit else 'filling in only (not sending)'}"
+          f"{'' if show or not cfg.get('headless', True) else ', browser hidden'}.\n")
+
+    def work(batch: list[Path]) -> list[dict]:
+        out = []
+        with sync_playwright() as pw:                      # one browser per worker thread
+            options = {"headless": bool(cfg.get("headless", True)) and not show, "args": list(cfg.get("browser_args") or [])}
+            channel = str(cfg.get("browser") or "chrome")
+            try:
+                browser = pw.chromium.launch(channel=None if channel == "chromium" else channel, **options)
+            except Exception:
+                browser = pw.chromium.launch(**options)    # no Chrome: Playwright's own browser, if installed
+            for folder in batch:
+                result = apply_one(browser, folder, cfg, submit)
+                (folder / RESULT_FILE).write_text(json.dumps(result, indent=2), encoding="utf-8")
+                if result["status"] == "Submitted":
+                    mark_applied(folder.name, result.get("site", ""))
+                print(f"  {result['status']:17} {result.get('company', folder.name)}: {result['detail'][:120]}")
+                out.append(result)
+            browser.close()
+        return out
+
+    batches = [todo[i::workers] for i in range(workers)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = [r for part in pool.map(work, batches) for r in part]
+    print()
+    jp.print_table(["Company", "Job", "Site", "Result", "Details"],
+                   [[r.get("company", r["folder"]), r.get("title", ""), r.get("site", ""), r["status"], r["detail"]] for r in results],
+                   title=f"{sum(r['status'] == 'Submitted' for r in results)} sent, "
+                         f"{sum(r['status'] == 'Ready for review' for r in results)} ready for review, "
+                         f"{sum(r['status'] == 'Needs you' for r in results)} need you")
+    waiting = [q for q in load_questions().values() if not str(q.get("answer") or "").strip() and q.get("required")]
+    if waiting:
+        print(f"\n{len(waiting)} question(s) need your answer in {questions_file()}\n"
+              '  Type each answer between the quotes after "answer", save, and run  jobpilot apply  again.')
+    return results
+
+
+def cmd_apply(args):
+    names = [Path(n) for n in getattr(args, "folders", []) or []]
+    folders = [n if (n / "content.json").exists() else jp.OUTPUT_DIR / n.name for n in names] or prepared_folders()
+    missing = [f for f in folders if not (f / "content.json").exists()]
+    if missing:
+        raise SystemExit(f"Not an application folder: {missing[0]}")
+    run_apply(folders, submit=True if getattr(args, "submit", False) else None, show=getattr(args, "show", False),
+              parallel=getattr(args, "parallel", None), force=getattr(args, "force", False), limit=getattr(args, "limit", None))

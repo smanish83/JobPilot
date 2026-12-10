@@ -32,6 +32,7 @@ Every application is also added to **`Job_Application_Tracker.xlsx`**, where you
 - **Configurable.** One configuration file decides whether you get a cover letter, Word or PDF (or both) for each document, the page limit, which jobs to skip (titles such as VP, on-site jobs, pay below your minimum, words like "security clearance"), whether you want study material and, optionally, your API key.
 - **Keeps the tracker current from your inbox.** `jobpilot status` reads your Gmail replies and fills in statuses, rejection dates and reasons, interview stages and response times. Every job search runs it first.
 - **Follow-up emails, written for you.** `jobpilot followups` lists every interview and application still waiting on a recruiter in `Job_Followup_Emails.xlsx`, with the recruiter's address, a subject and the email text ready to send. It never sends anything itself.
+- **Fills in application forms.** `jobpilot apply` opens the employer's form (Greenhouse, Lever, Ashby; Workday experimental) in a browser, fills it from your settings and uploads your documents, several at a time; `--submit` sends. It never invents an answer or solves a CAPTCHA: unanswered questions are collected for you in one file.
 - **Cleans up after itself.** `jobpilot cleanup` re-reads your email into the tracker, moves resumes you never sent to a Not Applied tab and folder, archives the job-search list and marks the moment the next search starts from. Nothing is deleted.
 - **Finds jobs for you.** `jobpilot search` searches LinkedIn, six remote-job boards, 4dayweek.io, Adzuna, Jooble and company career pages for postings from the last 7 days, merges the same job from different sites, leaves out everything already in your tracker, checks that each posting is still open and screens it for scam signs, lists the results in `Job_Search_Results.xlsx`, and creates applications for the good matches. `--schedule` runs it 2-3 times a day.
 - **A window, if you prefer clicking.** `jobpilot ui` (or double-click `jobpilot_ui.bat`) opens JobPilot in your browser: create applications from links or a pasted description, browse every application with its fit, ATS result, salary ask and flags, open the documents, review skipped jobs, make study material and edit your settings. It runs only on your computer.
@@ -71,6 +72,7 @@ JobPilot/
 ├── jobpilot.py               the tool itself
 ├── jobpilot_search.py        the job search (jobpilot search)
 ├── job_status_updater.py     reads your Gmail replies into the tracker (jobpilot status)
+├── jobpilot_apply.py         fills in application forms in a browser (jobpilot apply)
 ├── jobpilot_cleanup.py       the deep tidy-up (jobpilot cleanup)
 ├── jobpilot_followups.py     follow-up emails for jobs waiting on a recruiter (jobpilot followups)
 ├── jobpilot_ui.py            the browser window (jobpilot ui)
