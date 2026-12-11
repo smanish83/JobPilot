@@ -163,7 +163,7 @@ def test_unsupported_site_and_easy_apply_are_left_to_you(jp, world, monkeypatch)
     assert "is not a site JobPilot can fill in yet: apply by hand" in ja.run_apply([other], submit=True)[0]["detail"]
     monkeypatch.setattr(ja, "apply_address", lambda url, data=None: "")
     detail = ja.run_apply([other], submit=True)[0]["detail"]
-    assert "does not show its Apply link" in detail and '--link' in detail
+    assert "needs the employer's application page" in detail and ja.LINKS_NAME in detail
 
 
 def test_passwords_go_to_the_password_store_not_the_tracker(jp, world, monkeypatch):
@@ -215,3 +215,33 @@ def test_link_option_keeps_the_employers_page_for_the_application(jp, run, world
     monkeypatch.setattr(ja, "run_apply", lambda folders, **kw: seen.update(folders=folders) or [])
     run("apply", str(world["form"]), "--link", "https://jobs.lever.co/acme/abc")
     assert json.loads((world["form"] / "content.json").read_text())["apply_url"] == "https://jobs.lever.co/acme/abc"
+
+
+def test_apply_links_worklist_takes_the_pages_you_paste(jp, world, monkeypatch, capsys):
+    real_site = ja.site_name
+    monkeypatch.setattr(ja, "find_employer_posting", lambda company, title: ("", ""))
+    # a job whose posting is on a board that hides its Apply link (like LinkedIn)
+    hidden = world["make"]("2026-12-10_Hidden_Co_SDET", "/form/7")
+    content = json.loads((hidden / "content.json").read_text())
+    (hidden / "content.json").write_text(json.dumps({**content, "company": "Hidden Co",
+                                                     "source": "https://www.linkedin.com/jobs/view/senior-sdet-at-hidden-co-1"}))
+    monkeypatch.setattr(ja, "site_name", lambda url: "" if "linkedin.com" in url else real_site(url))
+    out = ja.run_apply([hidden])[0]
+    assert out["status"] == "Needs you" and "needs the employer's application page" in out["detail"]
+    assert "need the employer's application page" in capsys.readouterr().out
+
+    book = load_workbook(ja.links_file())
+    ws = book.active
+    head = [c.value for c in ws[1]]
+    assert head == ["Company", "Job Title", "Posting", "Apply Link", "Result", "Details", "Folder"]
+    assert ws.cell(2, 1).value == "Hidden Co" and ws.cell(2, 3).hyperlink.target.startswith("https://www.linkedin.com/jobs/view/")
+    assert not ws.cell(2, 4).value and "paste" in ws.cell(2, 6).value
+    ws.cell(2, 4, world["site"]["url"] + "/form/7")                         # you paste the employer's page
+    book.save(ja.links_file())
+
+    ja.run_apply([hidden], submit=True)                                     # stops at the unanswered question, on the right page
+    answer_everything(jp)
+    out = ja.run_apply([hidden], submit=True)[0]
+    assert out["status"] == "Submitted" and world["site"]["records"][0]["first"] == "Alex"
+    ws = load_workbook(ja.links_file()).active
+    assert ws.cell(2, 4).value == world["site"]["url"] + "/form/7" and ws.cell(2, 5).value == "Submitted"   # your link is kept

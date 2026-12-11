@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.23.0 (2026-12-11)
+
+- **`Apply_Links.xlsx`: a worklist for application pages.** Every `jobpilot apply` run writes it next to the tracker: one line per application, the ones that need the employer's application page on top, each with a link to its posting and a yellow Apply Link cell. Paste the pages in, run `jobpilot apply` again, and they are used. Pasted links are kept; the Result column shows how each application went.
+
 ## 2.22.1 (2026-12-10)
 
 - **`jobpilot apply` and LinkedIn postings.** LinkedIn does not show its outside Apply link to visitors who are not signed in, so every LinkedIn job ended as "no outside application page found". JobPilot now looks for the same job on the employer's own Greenhouse, Lever or Ashby board (company name and job title), and `jobpilot apply "<folder>" --link "<address>"` gives it the employer's page when that fails. The message now says what to do.

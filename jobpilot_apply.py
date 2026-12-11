@@ -36,6 +36,9 @@ import jobpilot as jp
 
 DEFAULTS = jp.DEFAULT_SETTINGS.get("apply", {})
 RESULT_FILE, PICTURE = "apply_result.json", "apply_review.png"
+LINKS_NAME = "Apply_Links.xlsx"                            # your worklist: paste each employer's application page here
+LINK_HEADS = [("Company", 26), ("Job Title", 36), ("Posting", 12), ("Apply Link", 60), ("Result", 16),
+              ("Details", 70), ("Folder", 44)]
 _lock = threading.Lock()
 
 DECLINE = (r"decline|prefer not|do(n'?t| not) (wish|want|care)|not to (answer|disclose|say|identify|specify)"
@@ -558,7 +561,71 @@ def documents(folder: Path, data: dict) -> dict:
     return out
 
 
-def apply_one(browser, folder: Path, cfg: dict, submit: bool) -> dict:
+def links_file() -> Path:
+    return jp.OUTPUT_DIR.resolve().parent / LINKS_NAME
+
+
+def read_links() -> dict[str, str]:
+    """Folder name -> the employer's application page you pasted into Apply_Links.xlsx."""
+    if not links_file().exists():
+        return {}
+    try:
+        from openpyxl import load_workbook
+        ws = load_workbook(links_file(), read_only=True).active
+        rows = ws.iter_rows(values_only=True)
+        head = [str(c or "") for c in next(rows, [])]
+        at, folder = head.index("Apply Link"), head.index("Folder")
+        return {str(r[folder]): str(r[at]).strip() for r in rows
+                if len(r) > max(at, folder) and r[folder] and str(r[at] or "").strip().lower().startswith("http")}
+    except Exception as err:
+        print(f"  {LINKS_NAME} could not be read ({err}).")
+        return {}
+
+
+def write_links(results: list[dict]) -> int:
+    """Rewrites Apply_Links.xlsx: one line per application from this run, the ones waiting for a link on top.
+    Links you pasted are kept. Returns how many lines still need a link."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    pasted = read_links()
+    waiting = lambda r: r["status"] == "Needs you" and not r.get("url")
+    rows = sorted(results, key=lambda r: (not waiting(r), r["status"] == "Submitted", str(r.get("company", "")).lower()))
+    book = Workbook()
+    ws = book.active
+    ws.title = "Apply links"
+    for c, (name, width) in enumerate(LINK_HEADS, 1):
+        cell = ws.cell(1, c, name)
+        cell.font, cell.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="1F3864")
+        ws.column_dimensions[cell.column_letter].width = width
+    for n, r in enumerate(rows, 2):
+        link = pasted.get(r["folder"]) or r.get("url") or ""
+        values = [r.get("company", ""), r.get("title", ""), "Open posting" if r.get("posting") else "", link,
+                  r["status"], "paste the employer's application page in column D" if waiting(r) and not link else r["detail"], r["folder"]]
+        for c, value in enumerate(values, 1):
+            cell = ws.cell(n, c, value)
+            cell.alignment = Alignment(vertical="top", wrap_text=c in (2, 6))
+        if r.get("posting"):
+            ws.cell(n, 3).hyperlink, ws.cell(n, 3).font = r["posting"], Font(color="0563C1", underline="single")
+        ws.cell(n, 4).fill = PatternFill("solid", fgColor="FFF2CC" if waiting(r) and not link else "FFFFFF")
+    ws.freeze_panes = "A2"
+    note = book.create_sheet("How to use")
+    for n, line in enumerate([
+            "1. Click \"Open posting\" (column C). In your browser, click Apply on the posting.",
+            "2. Copy the address of the employer's application page and paste it into Apply Link (column D, yellow).",
+            "3. Save and close this file, then run:  jobpilot apply",
+            "JobPilot fills in Greenhouse, Lever, Ashby and Workday pages. Other sites come back as \"apply by hand\".",
+            "LinkedIn Easy Apply jobs have no outside page: leave their Apply Link empty and apply on LinkedIn.",
+            "This file is rewritten by every  jobpilot apply  run. The links you pasted are kept."], 1):
+        note.cell(n, 1, line)
+    note.column_dimensions["A"].width = 110
+    try:
+        book.save(links_file())
+    except OSError as err:
+        print(f"  {LINKS_NAME} was NOT updated ({err.strerror or err}): close it in Excel and run again.")
+    return sum(1 for r in rows if waiting(r) and not pasted.get(r["folder"]))
+
+
+def apply_one(browser, folder: Path, cfg: dict, submit: bool, link: str = "") -> dict:
     """Fills one application. status: Submitted | Ready for review | Needs you | Skipped | Failed."""
     result = {"folder": folder.name, "status": "Failed", "detail": "", "site": "", "when": datetime.now().isoformat(timespec="seconds")}
     try:
@@ -571,17 +638,20 @@ def apply_one(browser, folder: Path, cfg: dict, submit: bool) -> dict:
     if "resume" not in files:
         return {**result, "status": "Skipped", "detail": "no resume file in this folder"}
     source = str(data.get("source") or "")
-    if not source.lower().startswith("http"):
-        return {**result, "status": "Skipped", "detail": "this application has no job link (it was made from pasted text)"}
+    result["posting"] = source if source.lower().startswith("http") else ""
+    if link:
+        data["apply_url"] = link                           # pasted by you into Apply_Links.xlsx
+    if not result["posting"] and not data.get("apply_url"):
+        return {**result, "status": "Needs you", "detail": "this application has no job link (it was made from pasted text): "
+                                                           f"paste the employer's application page into {LINKS_NAME}"}
     address = apply_address(source, data)
     site = site_name(address) if address else ""
     result["site"], result["url"] = site, address
     if not address:
         board = urlparse(source).netloc.removeprefix("www.")
         return {**result, "status": "Needs you",
-                "detail": f"the posting is on {board}, which does not show its Apply link to a program, and the job was not "
-                          "found on a Greenhouse, Lever or Ashby board of this company. Open the posting, click Apply, copy "
-                          f"the address of the employer's page and run:  jobpilot apply \"{folder.name}\" --link \"<address>\""}
+                "detail": f"needs the employer's application page: {board} hides its Apply link from programs and the job "
+                          f"is not on a Greenhouse, Lever or Ashby board of this company. Paste the page into {LINKS_NAME}"}
     if not site or site not in [str(s).lower() for s in cfg.get("sites") or []]:
         return {**result, "status": "Needs you", "detail": f"{urlparse(address).netloc} is not a site JobPilot can fill in yet: apply by hand"}
     if data.get("apply_found"):
@@ -726,6 +796,7 @@ def run_apply(folders: list[Path], submit: bool | None = None, show: bool = Fals
         from playwright.sync_api import sync_playwright
     except ImportError:
         raise SystemExit("jobpilot apply needs the browser driver. Run once:  pip install playwright keyring")
+    links = read_links()
     workers = max(1, min(int(parallel or cfg.get("parallel") or 1), 6, len(todo)))
     print(f"JobPilot apply: {len(todo)} application(s), {workers} at a time, "
           f"{'SENDING them' if submit else 'filling in only (not sending)'}"
@@ -741,7 +812,7 @@ def run_apply(folders: list[Path], submit: bool | None = None, show: bool = Fals
             except Exception:
                 browser = pw.chromium.launch(**options)    # no Chrome: Playwright's own browser, if installed
             for folder in batch:
-                result = apply_one(browser, folder, cfg, submit)
+                result = apply_one(browser, folder, cfg, submit, links.get(folder.name, ""))
                 (folder / RESULT_FILE).write_text(json.dumps(result, indent=2), encoding="utf-8")
                 if result["status"] == "Submitted":
                     mark_applied(folder.name, result.get("site", ""))
@@ -759,6 +830,11 @@ def run_apply(folders: list[Path], submit: bool | None = None, show: bool = Fals
                    title=f"{sum(r['status'] == 'Submitted' for r in results)} sent, "
                          f"{sum(r['status'] == 'Ready for review' for r in results)} ready for review, "
                          f"{sum(r['status'] == 'Needs you' for r in results)} need you")
+    need_link = write_links(results)
+    if need_link:
+        print(f"\n{need_link} application(s) need the employer's application page. Open {links_file()}\n"
+              "  click each posting, click Apply, paste the address into the yellow Apply Link cell, save, close, "
+              "and run  jobpilot apply  again.")
     waiting = [q for q in load_questions().values() if not str(q.get("answer") or "").strip() and q.get("required")]
     if waiting:
         print(f"\n{len(waiting)} question(s) need your answer in {questions_file()}\n"

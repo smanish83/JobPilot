@@ -442,7 +442,14 @@ Google's own page on app passwords: https://support.google.com/accounts/answer/1
 
 **Which sites.** Greenhouse, Lever and Ashby forms (no account needed) and Workday (needs an account; experimental). LinkedIn Easy Apply and any other site are reported as "apply by hand".
 
-**Jobs found on LinkedIn.** LinkedIn shows its outside Apply link only to people who are signed in, so a program cannot read it. JobPilot instead looks for the same job on the employer's own Greenhouse, Lever or Ashby job board, by the company's name and the job title, and uses that when it finds it. When it does not (many large employers use Workday or their own site, which cannot be looked up this way), give it the page yourself: open the posting, click Apply, copy the address of the employer's page, and run `jobpilot apply "<folder>" --link "<address>"`. The address is kept with the application. The list is `apply.sites`.
+**Jobs found on LinkedIn.** LinkedIn shows its outside Apply link only to people who are signed in, so a program cannot read it. JobPilot instead looks for the same job on the employer's own Greenhouse, Lever or Ashby job board, by the company's name and the job title, and uses that when it finds it. When it does not (many large employers use Workday or their own site, which cannot be looked up this way), you give it the page, through **`Apply_Links.xlsx`**, which every `jobpilot apply` run writes next to the tracker:
+
+1. Open `Apply_Links.xlsx`. The applications waiting for a link are on top, with a yellow **Apply Link** cell.
+2. Click **Open posting**, click Apply on the posting in your own browser, and copy the address of the employer's application page.
+3. Paste it into the yellow cell. Do the same for as many as you like, save and close the file.
+4. Run `jobpilot apply` again: it uses every link you pasted. Your links are kept from run to run, and the Result column shows how each one went.
+
+For a single application, `jobpilot apply "<folder>" --link "<address>"` does the same from the command line. The list is `apply.sites`.
 
 **Your answers.** Name, email, phone, city and LinkedIn come from your resume's contact line; work authorization and sponsorship from `work_authorization`. Everything else is in the `apply` settings:
 
