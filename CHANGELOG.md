@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.25.0 (2026-12-17)
+
+- **`jobpilot apply` takes job links.** Give it links or a list file such as `jobs.txt`: a job that has no application yet gets one first, by the same steps and checks as `jobpilot tailor`, and then everything is filled in (LinkedIn Easy Apply one at a time with its pauses, other sites in parallel). The window's Apply tab has a box for the links.
+
 ## 2.24.0 (2026-12-17)
 
 - **LinkedIn Easy Apply.** After a one-time `jobpilot apply --linkedin-login` (you sign in yourself in a browser window; JobPilot never sees the password), `jobpilot apply` walks the Easy Apply window for prepared applications that came from LinkedIn: contact details, the tailored resume, and the questions, from your settings. Without `--submit` it saves the answers on LinkedIn as a draft; with it, it sends. One posting at a time, with pauses and a daily limit (`apply.linkedin`). Unanswered questions go to `apply_questions.json`.

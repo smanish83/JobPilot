@@ -309,3 +309,31 @@ def test_without_your_linkedin_sign_in_nothing_is_opened(jp, world, linkedin, ca
     (ja.linkedin_dir() / "signed_in.txt").unlink()
     out = ja.run_apply([linkedin], submit=True)[0]
     assert out["status"] == "Needs you" and "jobpilot apply --linkedin-login" in capsys.readouterr().out
+
+
+# --- job links instead of folders: the application is created first --------------------------------------
+def test_job_links_get_an_application_first_then_are_applied_to(jp, run, world, monkeypatch, capsys):
+    link_new, link_old = world["site"]["url"] + "/form/21", world["site"]["url"] + "/form/1"
+    made, applied = [], {}
+
+    def fake_tailor(args):                                                   # stands in for the real tailoring
+        made.extend(args.job)
+        assert (args.force, args.ignore_fit, args.paste) == (False, False, False)   # same rules as jobpilot tailor
+        for n, link in enumerate(args.job):
+            if "not-a-fit" not in link:
+                world["make"](f"2026-12-17_New_Co_{n}", link.replace(world["site"]["url"], ""))
+
+    monkeypatch.setattr(jp, "cmd_tailor", fake_tailor)
+    monkeypatch.setattr(ja, "run_apply", lambda folders, **kw: applied.update(folders=[f.name for f in folders], **kw) or [])
+    Path("jobs.txt").write_text(f"# today's list\n{link_new}\n{link_old}\n{world['site']['url']}/form/not-a-fit\n")
+    run("apply", "jobs.txt", "--submit")
+    assert made == [link_new, world["site"]["url"] + "/form/not-a-fit"]      # the one with an application is not redone
+    assert applied["folders"] == ["2026-12-17_New_Co_0", "2026-12-10_Example_Corp_Senior_SDET"] and applied["submit"] is True
+    out = capsys.readouterr().out
+    assert "2 of 3 job(s) have no application yet" in out and "No application for" in out
+
+    applied.clear(); made.clear()
+    run("apply", link_old)                                                   # a single link works the same way
+    assert made == [] and applied["folders"] == ["2026-12-10_Example_Corp_Senior_SDET"]
+    with pytest.raises(SystemExit, match="Not an application folder, a job link or a list file"):
+        run("apply", "no-such-thing")

@@ -1123,15 +1123,60 @@ def _report(results: list[dict]) -> list[dict]:
     return results
 
 
+def applications_for(items: list[str], parallel: int = 1) -> list[Path]:
+    """Job links (or a .txt list of links, such as jobs.txt) -> their application folders. A job that has no
+    application yet gets one first, by the same steps as  jobpilot tailor : the posting is read, checked against
+    your resume and your conditions, and the tailored resume and cover letter are written."""
+    import argparse
+    links = jp._read_job_list(argparse.Namespace(job=list(items), file=None))
+
+    def existing() -> dict[str, Path | None]:
+        known, out = jp.previous_applications(), {}
+        for link in links:
+            entry = known.get(jp.job_key(link) or "") or {}
+            folder = jp.OUTPUT_DIR / str(entry.get("folder") or "-")
+            out[link] = folder if (folder / "content.json").exists() else None
+        return out
+
+    have = existing()
+    new = [link for link in links if have[link] is None]
+    if new:
+        print(f"{len(new)} of {len(links)} job(s) have no application yet: creating them first "
+              "(the same steps as  jobpilot tailor).\n")
+        try:
+            jp.cmd_tailor(argparse.Namespace(job=new, file=None, parallel=max(1, min(int(parallel or 1), 5)), paste=False,
+                                             force=False, study=False, questions=False, no_study=False, ignore_fit=False))
+        except SystemExit as stop:                         # tailor stopped (say, no base resume): say why, apply to the rest
+            if stop.code not in (None, 0):
+                print(stop.code)
+        have = existing()
+        print()
+    folders = []
+    for link in links:
+        if have[link] is None:
+            print(f"  No application for {link}\n    (skipped as not a fit, already handled, or the posting could not be read: see above)")
+        elif have[link] not in folders:
+            folders.append(have[link])
+    return folders
+
+
 def cmd_apply(args):
     if getattr(args, "linkedin_login", False):
         linkedin_login()
         return
-    names = [Path(n) for n in getattr(args, "folders", []) or []]
-    folders = [n if (n / "content.json").exists() else jp.OUTPUT_DIR / n.name for n in names] or prepared_folders()
-    missing = [f for f in folders if not (f / "content.json").exists()]
-    if missing:
-        raise SystemExit(f"Not an application folder: {missing[0]}")
+    given = [str(n) for n in getattr(args, "folders", []) or []]
+    as_folder = lambda n: next((p for p in (Path(n), jp.OUTPUT_DIR / Path(n).name) if (p / "content.json").exists()), None)
+    names = [n for n in given if as_folder(n)]
+    jobs = [n for n in given if not as_folder(n)]          # job links, or a list file such as jobs.txt
+    not_jobs = [n for n in jobs if not re.match(r"https?://", n, re.I) and not Path(n).is_file()]
+    if not_jobs:
+        raise SystemExit(f"Not an application folder, a job link or a list file: {not_jobs[0]}")
+    folders = [as_folder(n) for n in names]
+    if jobs:
+        folders += [f for f in applications_for(jobs, getattr(args, "parallel", None) or 1) if f not in folders]
+    elif not given:
+        folders = prepared_folders()
+    names = [Path(n) for n in names]
     link = str(getattr(args, "link", "") or "").strip()
     if link:                                               # the employer's application page, given by you
         if len(names) != 1 or not link.lower().startswith("http"):

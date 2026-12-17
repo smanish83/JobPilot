@@ -435,9 +435,12 @@ Google's own page on app passwords: https://support.google.com/accounts/answer/1
 | `jobpilot apply` | Every application with Status "Prepared" in the tracker: fill in, save a picture (`apply_review.png` in the folder), do not send |
 | `jobpilot apply --submit` | The same, and send |
 | `jobpilot apply "<folder>" --show` | One application, with the browser window visible |
+| `jobpilot apply jobs.txt` | For a list of job links (or `jobpilot apply "<link>"`): create the application for every job that has none yet, then fill them all in |
 | `jobpilot apply --linkedin-login` | Sign in to LinkedIn yourself, once, so Easy Apply can be used |
 | `jobpilot apply "<folder>" --link "<address>"` | Use this page of the employer for that application |
 | `jobpilot apply --parallel 3 --limit 10` | Three at the same time, ten in all |
+
+**Straight from job links.** Give `jobpilot apply` job links, or a text file with one link per line such as `jobs.txt`, instead of folders. For each link it first looks for the application you already have; a job without one gets it by exactly the same steps as `jobpilot tailor` (the posting is read, checked against your resume and your conditions, and the tailored resume and cover letter are written). A job that fails those checks is reported and not applied to. Then all of them are filled in: Easy Apply jobs on LinkedIn one at a time with the pause between postings, the others in parallel.
 
 **Start without `--submit`.** Look at the pictures of the first few forms before you let it send anything: an application goes to a real employer under your name.
 

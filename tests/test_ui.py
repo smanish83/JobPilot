@@ -218,3 +218,10 @@ def test_apply_tab_works_in_a_browser(jp, server):
         page.locator("#questions-count", has_text="0 unanswered").wait_for()
         browser.close()
     assert errors == [] and ja.load_questions()["why do you want to work here"]["answer"] == "Because of the platform work."
+
+
+def test_apply_request_with_job_links(jp):
+    assert ui.build_command({"command": "apply", "jobs": ["https://www.linkedin.com/jobs/view/1/", " "], "submit": True}) \
+        == ["apply", "https://www.linkedin.com/jobs/view/1/", "--submit"]
+    with pytest.raises(ValueError, match="Job links"):
+        ui.build_command({"command": "apply", "jobs": ["--force"]})

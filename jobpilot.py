@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.24.0"
+__version__ = "2.25.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -4123,7 +4123,9 @@ def main():
     p_follow.set_defaults(func=cmd_followups)
 
     p_apply = sub.add_parser("apply", help="Fill in the employer's application form in a browser (and send it with --submit)")
-    p_apply.add_argument("folders", nargs="*", help="Application folders (default: every Prepared application in the tracker)")
+    p_apply.add_argument("folders", nargs="*",
+                         help="Application folders, job links, or a list file such as jobs.txt; a job without an "
+                              "application gets one first (default: every Prepared application in the tracker)")
     p_apply.add_argument("--linkedin-login", action="store_true",
                          help="Open a browser window to sign in to LinkedIn yourself (once), so Easy Apply can be used")
     p_apply.add_argument("--link", help="The employer's application page for this one application (kept for next time)")

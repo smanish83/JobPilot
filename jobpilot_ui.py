@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -267,6 +268,10 @@ def build_command(request: dict) -> list[str]:
             if not _safe_folder(folder):
                 raise ValueError("unknown application folder")
             argv.append(str(jp.OUTPUT_DIR / folder))
+        jobs = [j.strip() for j in request.get("jobs") or [] if isinstance(j, str) and j.strip()]
+        if any(not re.match(r"https?://\S+$", j, re.I) for j in jobs):
+            raise ValueError("Job links must start with http:// or https://, one per line.")
+        argv += jobs[:200]
         for flag in ("submit", "show", "force"):
             if request.get(flag):
                 argv.append("--" + flag)
@@ -622,6 +627,9 @@ legend { font-weight: 700; padding: 0 6px; }
     </div>
     <p class="hint">LinkedIn does not allow automated applying, and an account that looks automated can be restricted.
       JobPilot goes one posting at a time with pauses and a daily limit (Settings &gt; apply.linkedin), but the risk is yours.</p>
+    <label for="apply-jobs">Job links, one per line (optional). A job that has no application yet gets one first, the same way as
+      on the New application tab. Leave empty to work through every prepared application.</label>
+    <textarea id="apply-jobs" rows="4" style="width:100%" placeholder="https://www.linkedin.com/jobs/view/..."></textarea>
     <div class="toolbar">
       <label>At most <input type="number" id="apply-limit" min="1" max="200" value="10" style="width:5em"> applications</label>
       <label><input type="checkbox" id="apply-show"> Show the browser</label>
@@ -861,7 +869,8 @@ async function loadApply() {
   $("questions-count").textContent = s.questions.length ? `${open} unanswered, ${s.questions.length} in all` : "No questions yet.";
 }
 function applyRun(extra) {
-  const request = Object.assign({ command: "apply", limit: Number($("apply-limit").value) || 10, show: $("apply-show").checked }, extra);
+  const jobs = $("apply-jobs").value.split(/\s+/).filter(Boolean);
+  const request = Object.assign({ command: "apply", limit: Number($("apply-limit").value) || 10, show: $("apply-show").checked, jobs }, extra);
   document.querySelector('[data-tab="new"]').click();
   startRun(request);
 }
