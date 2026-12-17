@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import jobpilot as jp
 
 SCRIPT = Path(jp.__file__).resolve()
-ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status", "followups", "cleanup"}
+ALLOWED_COMMANDS = {"tailor", "study", "check", "track", "search", "status", "followups", "cleanup", "apply"}
 MAX_BODY = 2_000_000  # bytes; a pasted job description is far smaller
 
 
@@ -124,6 +124,36 @@ def status() -> dict:
 # Settings
 # ---------------------------------------------------------------------------
 MASK = "(saved, hidden)"
+
+
+def apply_state() -> dict:
+    """What the Apply tab shows: is LinkedIn signed in, how many were sent today, and the questions waiting."""
+    import jobpilot_apply as ja
+    cfg = ja.settings()
+    questions = [{"key": key, "question": q.get("question") or key, "answer": str(q.get("answer") or ""),
+                  "options": list(q.get("options") or [])[:40], "asked_by": list(q.get("asked_by") or [])[:8],
+                  "required": bool(q.get("required"))} for key, q in ja.load_questions().items()]
+    questions.sort(key=lambda q: (bool(q["answer"]), not q["required"], q["question"].lower()))
+    return {"linkedin_signed_in": ja.linkedin_ready(), "sent_today": ja.linkedin_today(),
+            "max_per_day": int((cfg.get("linkedin") or {}).get("max_per_day", 25)),
+            "submit_default": bool(cfg.get("submit")), "questions": questions,
+            "questions_file": str(ja.questions_file()), "links_file": str(ja.links_file()) if ja.links_file().exists() else ""}
+
+
+def save_answers(body: dict) -> int:
+    """Writes the answers typed in the Apply tab into apply_questions.json. Returns how many changed."""
+    import jobpilot_apply as ja
+    answers = body.get("answers")
+    if not isinstance(answers, dict):
+        raise ValueError("expected answers")
+    known, changed = ja.load_questions(), 0
+    for key, answer in answers.items():
+        if key in known and isinstance(answer, str) and len(answer) <= 4000 and known[key].get("answer", "") != answer.strip():
+            known[key]["answer"] = answer.strip()
+            changed += 1
+    if changed:
+        ja.questions_file().write_text(json.dumps(known, indent=2), encoding="utf-8")
+    return changed
 
 
 def get_settings() -> dict:
@@ -229,6 +259,23 @@ def build_command(request: dict) -> list[str]:
     elif command == "cleanup":
         if request.get("dry_run"):
             argv.append("--dry-run")
+    elif command == "apply":
+        if request.get("linkedin_login"):
+            return argv + ["--linkedin-login"]
+        folder = str(request.get("folder") or "")
+        if folder:
+            if not _safe_folder(folder):
+                raise ValueError("unknown application folder")
+            argv.append(str(jp.OUTPUT_DIR / folder))
+        for flag in ("submit", "show", "force"):
+            if request.get(flag):
+                argv.append("--" + flag)
+        try:
+            limit = int(request.get("limit") or 0)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit > 0:
+            argv += ["--limit", str(min(limit, 200))]
     elif command == "study":
         folder = str(request.get("folder") or "")
         if not _safe_folder(folder):
@@ -331,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(list_skipped())
         if url.path == "/api/settings":
             return self._json(get_settings())
+        if url.path == "/api/apply":
+            return self._json(apply_state())
         if url.path.startswith("/api/run/"):
             query = parse_qs(url.query)
             try:
@@ -363,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"id": run["id"], "argv": run["argv"]})
             if path == "/api/settings":
                 return self._json({"saved": True, "problems": save_settings(body)})
+            if path == "/api/questions":
+                return self._json({"saved": save_answers(body)})
             if path == "/api/open":
                 target = (_safe_file(body.get("folder", ""), body["file"]) if body.get("file")
                           else _safe_folder(body.get("folder", "")))
@@ -493,6 +544,7 @@ legend { font-weight: 700; padding: 0 6px; }
 <nav role="tablist">
   <button role="tab" data-tab="new" aria-selected="true">New application</button>
   <button role="tab" data-tab="apps" aria-selected="false">Applications</button>
+  <button role="tab" data-tab="apply" aria-selected="false">Apply</button>
   <button role="tab" data-tab="skipped" aria-selected="false">Skipped jobs</button>
   <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
 </nav>
@@ -554,6 +606,38 @@ legend { font-weight: 700; padding: 0 6px; }
     <div class="table-wrap"><table>
       <thead><tr><th>Date</th><th>Company / job</th><th>Fit</th><th>ATS</th><th>Ask</th><th>Status</th><th>Documents</th><th></th></tr></thead>
       <tbody id="apps"></tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="tab-apply" hidden>
+  <div class="card">
+    <h2>Apply for your prepared applications</h2>
+    <p class="hint">JobPilot opens each application form in a browser and fills it in from your settings. "Fill in for review"
+      stops before sending and saves a picture (apply_review.png) in each application folder. Employer sites
+      (Greenhouse, Lever, Ashby, Workday) and LinkedIn Easy Apply are supported; anything else is reported as "apply by hand".</p>
+    <div class="toolbar">
+      <span id="li-state" class="count"></span>
+      <button class="secondary" id="li-login" title="Opens a browser window on LinkedIn. You sign in yourself; JobPilot never sees your password.">Sign in to LinkedIn</button>
+    </div>
+    <p class="hint">LinkedIn does not allow automated applying, and an account that looks automated can be restricted.
+      JobPilot goes one posting at a time with pauses and a daily limit (Settings &gt; apply.linkedin), but the risk is yours.</p>
+    <div class="toolbar">
+      <label>At most <input type="number" id="apply-limit" min="1" max="200" value="10" style="width:5em"> applications</label>
+      <label><input type="checkbox" id="apply-show"> Show the browser</label>
+      <button id="apply-review">Fill in for review</button>
+      <button class="secondary" id="apply-send" title="Fills in and presses Submit. Applications go to real employers under your name.">Fill in and send</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Questions waiting for your answer</h2>
+    <p class="hint">Forms asked these and JobPilot had no answer, so those applications were not sent. Type each answer once:
+      it is used on every form that asks the same thing. For a choice, use the wording of one of the options.</p>
+    <div class="toolbar"><button id="save-answers">Save answers</button><button class="secondary" id="refresh-apply">Refresh</button>
+      <span class="count" id="questions-count"></span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Question</th><th>Your answer</th><th>Asked by</th></tr></thead>
+      <tbody id="questions"></tbody>
     </table></div>
   </div>
 </section>
@@ -698,6 +782,7 @@ document.querySelectorAll("nav button").forEach((button) => button.addEventListe
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
   document.querySelectorAll("main section").forEach((s) => { s.hidden = s.id !== "tab-" + button.dataset.tab; });
   if (button.dataset.tab === "apps") loadApps();
+  if (button.dataset.tab === "apply") loadApply();
   if (button.dataset.tab === "skipped") loadSkipped();
   if (button.dataset.tab === "settings") loadSettings();
 }));
@@ -724,7 +809,7 @@ async function startRun(request) {
   } catch (err) { toast(err.message); }
 }
 function setBusy(busy) {
-  ["run", "check", "track", "search-run", "search-list", "search-waiting", "status-update", "followups", "cleanup", "cleanup-plan"].forEach((id) => { $(id).disabled = busy; });
+  ["run", "check", "track", "search-run", "search-list", "search-waiting", "status-update", "followups", "cleanup", "cleanup-plan", "apply-review", "apply-send", "li-login"].forEach((id) => { $(id).disabled = busy; });
   $("run-state").textContent = busy ? "Working..." : "";
 }
 async function poll(id, offset) {
@@ -757,6 +842,42 @@ $("run").addEventListener("click", () => {
 });
 $("check").addEventListener("click", () => startRun({ command: "check" }));
 $("status-update").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "status" }); });
+// Apply tab
+async function loadApply() {
+  const s = await api("/api/apply").catch(() => null);
+  if (!s) return;
+  $("li-state").textContent = s.linkedin_signed_in
+    ? `LinkedIn: signed in. Easy Apply sent today: ${s.sent_today} of ${s.max_per_day}.`
+    : "LinkedIn: not signed in (Easy Apply and LinkedIn postings are skipped).";
+  $("li-login").textContent = s.linkedin_signed_in ? "Sign in to LinkedIn again" : "Sign in to LinkedIn";
+  const body = $("questions"); body.replaceChildren();
+  s.questions.forEach((q, n) => {
+    const list = el("datalist", { id: "q-options-" + n }, ...q.options.map((o) => el("option", { value: o })));
+    const input = el("input", { type: "text", value: q.answer, "data-key": q.key, list: "q-options-" + n, style: "width:100%",
+                                placeholder: q.options.length ? "one of: " + q.options.slice(0, 4).join(" / ") : "your answer" });
+    body.append(el("tr", {}, el("td", {}, q.question + (q.required ? " *" : "")), el("td", {}, input, list), el("td", {}, q.asked_by.join(", "))));
+  });
+  const open = s.questions.filter((q) => !q.answer && q.required).length;
+  $("questions-count").textContent = s.questions.length ? `${open} unanswered, ${s.questions.length} in all` : "No questions yet.";
+}
+function applyRun(extra) {
+  const request = Object.assign({ command: "apply", limit: Number($("apply-limit").value) || 10, show: $("apply-show").checked }, extra);
+  document.querySelector('[data-tab="new"]').click();
+  startRun(request);
+}
+$("apply-review").addEventListener("click", () => applyRun({}));
+$("apply-send").addEventListener("click", () => {
+  if (window.confirm("Fill in AND SEND these applications? They go to real employers under your name.")) applyRun({ submit: true });
+});
+$("li-login").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "apply", linkedin_login: true }); });
+$("refresh-apply").addEventListener("click", loadApply);
+$("save-answers").addEventListener("click", async () => {
+  const answers = {};
+  document.querySelectorAll("#questions input[data-key]").forEach((i) => { answers[i.dataset.key] = i.value; });
+  try { const r = await api("/api/questions", { answers }); toast(r.saved ? `Saved ${r.saved} answer(s).` : "Nothing changed."); loadApply(); }
+  catch (err) { toast(err.message); }
+});
+
 $("followups").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "followups" }); });
 $("cleanup-plan").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "cleanup", dry_run: true }); });
 $("cleanup").addEventListener("click", () => { document.querySelector('[data-tab="new"]').click(); startRun({ command: "cleanup" }); });

@@ -79,6 +79,16 @@
     "default_username": "",
     "default_password": "",
     "password_store": "windows",
+    "linkedin": {
+      "enabled": true,
+      "easy_apply": true,
+      "max_per_day": 25,
+      "pause_seconds": [
+        8,
+        20
+      ],
+      "follow_company": false
+    },
     "profile": {
       "first_name": "",
       "last_name": "",
@@ -88,6 +98,7 @@
       "address": "",
       "zip": "",
       "country": "United States",
+      "phone_country": "United States (+1)",
       "linkedin": "",
       "github": "",
       "website": "",

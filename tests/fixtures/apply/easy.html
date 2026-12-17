@@ -1,0 +1,47 @@
+<!doctype html><html><body>
+<h1>Senior SDET</h1><p>Example Corp · Plano, TX</p>
+<button class="jobs-apply-button" id="open" aria-label="Easy Apply to Senior SDET at Example Corp">Easy Apply</button>
+<div id="modal" class="jobs-easy-apply-modal" role="dialog" style="display:none">
+  <button aria-label="Dismiss" id="x">X</button>
+  <form id="s1"><h3>Contact info</h3>
+    <label for="em">Email address</label><select id="em" required><option value="">Select an option</option><option>alex@example.com</option></select>
+    <label for="cc">Phone country code</label><select id="cc" required><option value="">Select an option</option><option>United States (+1)</option><option>India (+91)</option></select>
+    <label for="ph">Mobile phone number</label><input id="ph" required>
+    <button type="button" aria-label="Continue to next step" class="next">Next</button></form>
+  <form id="s2" style="display:none"><h3>Resume</h3>
+    <label for="cv">Upload resume</label><input id="cv" type="file">
+    <button type="button" aria-label="Continue to next step" class="next">Next</button></form>
+  <form id="s3" style="display:none"><h3>Additional Questions</h3>
+    <div class="fb-dash-form-element"><label for="yrs">How many years of work experience do you have with Playwright?</label>
+      <input id="yrs" type="text" required><div class="artdeco-inline-feedback--error" id="e1" style="display:none">Enter a whole number between 0 and 99</div></div>
+    <fieldset><legend>Are you legally authorized to work in the United States?</legend>
+      <label><input type="radio" name="auth" value="Yes" required> Yes</label><label><input type="radio" name="auth" value="No"> No</label></fieldset>
+    <button type="button" aria-label="Review your application" class="next">Review</button></form>
+  <form id="s4" style="display:none"><h3>Review your application</h3>
+    <label><input type="checkbox" id="follow-company-checkbox" checked> Follow Example Corp</label>
+    <button type="button" aria-label="Submit application" id="send">Submit application</button></form>
+  <div id="sent" style="display:none"><h3>Application sent</h3><button aria-label="Done" id="done">Done</button></div>
+</div>
+<div id="confirm" role="alertdialog" style="display:none">Save this application? <button id="save">Save</button><button id="discard">Discard</button></div>
+<script>
+const $ = id => document.getElementById(id), steps = ['s1', 's2', 's3', 's4'];
+let at = 0;
+const show = i => { at = i; steps.forEach((s, n) => $(s).style.display = n === i ? 'block' : 'none'); };
+const post = (what, data) => fetch('/' + what, {method: 'POST', body: JSON.stringify(data)});
+$('open').onclick = () => { $('modal').style.display = 'block'; show(0); };
+for (const b of document.querySelectorAll('.next')) b.onclick = () => {
+  if (at === 0 && !(($('em').value && $('cc').value && $('ph').value))) return;
+  if (at === 2 && !/^\d{1,2}$/.test($('yrs').value)) { $('e1').style.display = 'block'; return; }
+  if (at === 2 && !document.querySelector('input[name=auth]:checked')) return;
+  show(at + 1);
+};
+$('send').onclick = async () => {
+  await post('record', {easy: true, email: $('em').value, cc: $('cc').value, phone: $('ph').value, resume: ($('cv').files[0] || {}).name || '',
+    years: $('yrs').value, auth: (document.querySelector('input[name=auth]:checked') || {}).value, follow: $('follow-company-checkbox').checked});
+  steps.forEach(s => $(s).style.display = 'none'); $('sent').style.display = 'block';
+};
+$('done').onclick = () => { $('modal').style.display = 'none'; document.body.insertAdjacentHTML('beforeend', '<p>Applied 1 minute ago</p>'); };
+$('x').onclick = () => { $('confirm').style.display = 'block'; };
+$('save').onclick = async () => { await post('record', {draft: true}); $('confirm').style.display = 'none'; $('modal').style.display = 'none'; };
+$('discard').onclick = () => { $('confirm').style.display = 'none'; $('modal').style.display = 'none'; };
+</script></body></html>

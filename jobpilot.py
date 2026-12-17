@@ -82,7 +82,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-__version__ = "2.23.0"
+__version__ = "2.24.0"
 HOME = Path.home() / ".resume_agent"
 SETTINGS_FILE = HOME / "settings.json"
 DEFAULT_SETTINGS = {
@@ -147,9 +147,16 @@ DEFAULT_SETTINGS = {
         "default_password": "",          # tried first; "" = go straight to a saved login or a new account
         "password_store": "windows",     # "windows" = Windows Credential Manager (encrypted); "tracker" = plain
                                          # text in the tracker's Accounts tab
+        "linkedin": {                    # LinkedIn postings, after  jobpilot apply --linkedin-login
+            "enabled": True,             # use your LinkedIn sign-in at all
+            "easy_apply": True,          # fill in (and with --submit, send) Easy Apply applications
+            "max_per_day": 25,           # Easy Apply applications sent per day, at most
+            "pause_seconds": [8, 20],    # wait this long (a random time in between) from one posting to the next
+            "follow_company": False,     # leave LinkedIn's "Follow <company>" box ticked
+        },
         "profile": {                     # blanks are taken from your resume's contact line where possible
             "first_name": "", "last_name": "", "email": "", "phone": "", "location": "", "address": "", "zip": "",
-            "country": "United States", "linkedin": "", "github": "", "website": "",
+            "country": "United States", "phone_country": "United States (+1)", "linkedin": "", "github": "", "website": "",
             "current_company": "", "current_title": "", "years_experience": "",
             "work_authorized": "", "needs_sponsorship": "", "willing_to_relocate": "",
             "salary_expectation": "", "start_date": "", "how_heard": "LinkedIn",
@@ -4117,6 +4124,8 @@ def main():
 
     p_apply = sub.add_parser("apply", help="Fill in the employer's application form in a browser (and send it with --submit)")
     p_apply.add_argument("folders", nargs="*", help="Application folders (default: every Prepared application in the tracker)")
+    p_apply.add_argument("--linkedin-login", action="store_true",
+                         help="Open a browser window to sign in to LinkedIn yourself (once), so Easy Apply can be used")
     p_apply.add_argument("--link", help="The employer's application page for this one application (kept for next time)")
     p_apply.add_argument("--submit", action="store_true", help="Press Submit too (default: fill in and stop for your review)")
     p_apply.add_argument("--show", action="store_true", help="Show the browser windows instead of working hidden")

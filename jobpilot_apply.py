@@ -16,7 +16,9 @@ What it will and will not do
   * Sites that need an account: it tries apply.default_username / default_password first, then creates an account
     with your email and a new generated password, and reads the verification email from your Gmail.
   * It does NOT solve CAPTCHAs or other "are you a robot" checks. It stops and tells you to finish by hand.
-  * LinkedIn Easy Apply is not automated (it needs your LinkedIn login and LinkedIn forbids it).
+  * LinkedIn Easy Apply works after you sign in once yourself (jobpilot apply --linkedin-login). It goes one
+    posting at a time, slowly, with a daily limit. LinkedIn's rules do not allow automated applying, and an
+    account that looks automated can be restricted: that risk is yours to weigh.
 """
 from __future__ import annotations
 
@@ -57,7 +59,8 @@ ACCOUNT_SITES = {"workday"}
 # label on the form -> which of your answers fits. First match wins; apply.answers always comes before these.
 RULES = [
     (r"first name|given name|forename", "first_name"), (r"last name|family name|surname", "last_name"),
-    (r"^(full |legal |your )?name\b", "full_name"), (r"e-?mail", "email"), (r"phone|mobile|telephone", "phone"),
+    (r"^(full |legal |your )?name\b", "full_name"), (r"e-?mail", "email"),
+    (r"(phone|mobile) country code|^country code", "phone_country"), (r"phone|mobile|telephone", "phone"),
     (r"linkedin", "linkedin"), (r"github", "github"), (r"portfolio|website|personal site", "website"),
     (r"current (company|employer|organi[sz]ation)|^(company|organi[sz]ation|org)$", "current_company"),
     (r"current (job )?(title|role|position)|^(job )?title$", "current_title"),
@@ -97,7 +100,7 @@ def profile(cfg: dict, data: dict | None = None) -> dict:
         "linkedin": next((c for c in contact if "linkedin.com" in c.lower()), ""),
         "github": next((c for c in contact if "github.com" in c.lower()), ""),
         "location": next((c for c in contact if re.fullmatch(r"[A-Za-z .'-]+,\s*[A-Z]{2}", c)), ""),
-        "country": "United States", "how_heard": "LinkedIn",
+        "country": "United States", "how_heard": "LinkedIn", "phone_country": "United States (+1)",
     }
     auth = str(jp.cfg("work_authorization") or "").lower()
     if "authorized" in auth or "citizen" in auth:
@@ -181,7 +184,8 @@ def pick_option(answer: str, options: list[str], eeo: bool = False) -> str | Non
 # Reading and filling a form
 # ---------------------------------------------------------------------------
 FIELDS_JS = r"""
-() => {
+(rootSelector) => {
+  const root = (rootSelector && document.querySelector(rootSelector)) || document;
   const txt = e => (e ? (e.innerText || e.textContent || '') : '').replace(/\s+/g, ' ').trim();
   const shown = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect();
                        return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0; };
@@ -204,10 +208,14 @@ FIELDS_JS = r"""
   const out = [], groups = {};
   let n = 0;
   for (const old of document.querySelectorAll('[data-jp]')) old.removeAttribute('data-jp');   // marks from the page before
-  for (const e of document.querySelectorAll('input, select, textarea')) {
+  for (const e of root.querySelectorAll('input, select, textarea')) {
     const t = (e.tagName === 'INPUT' ? (e.type || 'text') : e.tagName).toLowerCase();
     if (['hidden', 'submit', 'button', 'reset', 'image', 'search', 'password'].includes(t) || e.disabled) continue;
     if (t !== 'file' && t !== 'radio' && t !== 'checkbox' && !shown(e)) continue;
+    // upload boxes and tick boxes are often invisible themselves (a styled label stands in for them), but one on a
+    // page or step that is not showing is not part of this form
+    const p = e.parentElement;
+    if (!(e.offsetParent || (p && (p.offsetParent || p === document.body)))) continue;
     if (t === 'radio' || (t === 'checkbox' && e.name && document.querySelectorAll('input[type=checkbox][name="' + CSS.escape(e.name) + '"]').length > 1)) {
       const key = t + ':' + (e.name || groupLabel(e));
       if (!groups[key]) { groups[key] = { kind: t, label: groupLabel(e) || e.name || '', required: false, options: [], ids: [], filled: false };
@@ -229,11 +237,11 @@ FIELDS_JS = r"""
 """
 
 
-def fill_form(page, cfg: dict, prof: dict, files: dict, company: str) -> list[str]:
-    """Fills every field it has an answer for. Returns what stops this form from being sent: required questions
-    without an answer (also written to apply_questions.json)."""
+def fill_form(page, cfg: dict, prof: dict, files: dict, company: str, root: str = "") -> list[str]:
+    """Fills every field it has an answer for (inside `root` when given). Returns what stops this form from being
+    sent: required questions without an answer (also written to apply_questions.json)."""
     missing = []
-    for f in page.evaluate(FIELDS_JS):
+    for f in page.evaluate(FIELDS_JS, root):
         label, kind = f["label"], f["kind"]
         at = lambda i=None: f'[data-jp="{i or f.get("id")}"]'
         try:
@@ -625,6 +633,245 @@ def write_links(results: list[dict]) -> int:
     return sum(1 for r in rows if waiting(r) and not pasted.get(r["folder"]))
 
 
+# ---------------------------------------------------------------------------
+# LinkedIn: Easy Apply, and reading the employer's page behind the Apply button
+# ---------------------------------------------------------------------------
+LI_MODAL = '.jobs-easy-apply-modal, div[role="dialog"]'
+LI_SENT = r"application (was |has been )?sent|your application was sent|applied (to|\d)"
+
+
+def is_linkedin(url: str) -> bool:
+    return "linkedin.com" in (urlparse(str(url)).netloc or "").lower()
+
+
+def linkedin_dir() -> Path:
+    """A browser profile of its own for LinkedIn: you sign in there once, JobPilot never sees your password."""
+    return jp.SETTINGS_FILE.parent / "linkedin_browser"
+
+
+def linkedin_ready() -> bool:
+    return (linkedin_dir() / "signed_in.txt").exists()
+
+
+def linkedin_today(add: int = 0) -> int:
+    """How many Easy Apply applications were sent today (kept so the daily limit holds across runs)."""
+    path = jp.SETTINGS_FILE.parent / "linkedin_activity.json"
+    try:
+        log = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log = {}
+    today = date.today().isoformat()
+    if add:
+        log = {today: int(log.get(today, 0)) + add}
+        path.write_text(json.dumps(log), encoding="utf-8")
+    return int(log.get(today, 0))
+
+
+def open_linkedin(pw, cfg: dict, show: bool):
+    options = {"headless": bool(cfg.get("headless", True)) and not show, "args": list(cfg.get("browser_args") or []),
+               "viewport": {"width": 1280, "height": 1400}}
+    channel = str(cfg.get("browser") or "chrome")
+    linkedin_dir().mkdir(parents=True, exist_ok=True)
+    try:
+        return pw.chromium.launch_persistent_context(str(linkedin_dir()), channel=None if channel == "chromium" else channel, **options)
+    except Exception:
+        return pw.chromium.launch_persistent_context(str(linkedin_dir()), **options)
+
+
+def linkedin_login(wait_minutes: int = 10) -> bool:
+    """Opens a browser window on LinkedIn's sign-in page and waits while YOU sign in. Nothing is typed for you."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise SystemExit("This needs the browser driver. Run once:  pip install playwright keyring")
+    cfg = settings()
+    print("A browser window is opening on LinkedIn. Sign in there yourself (password, and any code LinkedIn asks for).\n"
+          f"JobPilot waits up to {wait_minutes} minutes and closes the window when you are in. It does not see your password.")
+    with sync_playwright() as pw:
+        context = open_linkedin(pw, cfg, show=True)
+        page = context.pages[0] if context.pages else context.new_page()
+        page.goto("https://www.linkedin.com/login", wait_until="domcontentloaded")
+        deadline, ok = time.time() + wait_minutes * 60, False
+        while time.time() < deadline:
+            try:
+                if any(c["name"] == "li_at" and c["value"] for c in context.cookies("https://www.linkedin.com")) \
+                        and not re.search(r"/(login|checkpoint|uas)/?", page.url):
+                    ok = True
+                    break
+                page.wait_for_timeout(2000)
+            except Exception:
+                break                                      # you closed the window
+        if ok:
+            (linkedin_dir() / "signed_in.txt").write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
+        context.close()
+    print("Signed in. JobPilot can now use LinkedIn Easy Apply." if ok else "Not signed in: run it again when you are ready.")
+    return ok
+
+
+ERRORS_JS = r"""
+(rootSelector) => {
+  const root = document.querySelector(rootSelector) || document, out = [];
+  for (const e of root.querySelectorAll('.artdeco-inline-feedback--error, [role="alert"], .fb-dash-form-element__error-text')) {
+    const r = e.getBoundingClientRect(); if (!r.width || !(e.innerText || '').trim()) continue;
+    const box = e.closest('fieldset, .fb-dash-form-element, .jobs-easy-apply-form-section__grouping, [data-test-form-element]') || e.parentElement;
+    const q = box && (box.querySelector('legend, label') || {}).innerText;
+    out.push([(q || '').replace(/\s+/g, ' ').trim(), e.innerText.replace(/\s+/g, ' ').trim()]);
+  }
+  return out;
+}
+"""
+
+
+def easy_apply(page, folder: Path, cfg: dict, prof: dict, files: dict, company: str, submit: bool) -> tuple[str, str]:
+    """Walks LinkedIn's Easy Apply window. (status, detail)."""
+    li = cfg.get("linkedin") or {}
+    in_modal = lambda pattern: page.locator(LI_MODAL).get_by_role("button", name=re.compile(pattern, re.I)).first
+
+    def close(keep: bool):
+        """Leaves the window: your answers stay on LinkedIn as a draft (keep) or are discarded."""
+        try:
+            page.locator(LI_MODAL).locator('button[aria-label="Dismiss"], button[aria-label*="Dismiss" i]').first.click(timeout=3000)
+            page.wait_for_timeout(600)
+            page.get_by_role("button", name=re.compile("^save$" if keep else "^discard$", re.I)).first.click(timeout=3000)
+        except Exception:
+            pass
+
+    for step in range(15):
+        page.wait_for_timeout(900)
+        if not page.locator(LI_MODAL).count():
+            break
+        missing = fill_form(page, cfg, prof, files, company, root=LI_MODAL)
+        try:
+            page.screenshot(path=str(folder / PICTURE))
+        except Exception:
+            pass
+        if missing:
+            close(keep=True)
+            return "Needs you", ("no answer for: " + "; ".join(m[:70] for m in missing[:6])
+                                 + (f" (+{len(missing) - 6} more)" if len(missing) > 6 else "") + ". Fill them in apply_questions.json")
+        send = in_modal(r"^submit application$")
+        if send.count() and send.is_visible():
+            follow = page.locator(LI_MODAL).locator('input[type="checkbox"][id*="follow" i]')
+            if follow.count() and not li.get("follow_company"):
+                try:
+                    follow.first.uncheck(force=True)
+                except Exception:
+                    pass
+            if not submit:
+                close(keep=True)
+                return "Ready for review", (f"filled in on LinkedIn and saved there as a draft, not sent: look at {PICTURE}, "
+                                            "then run again with --submit (or open the posting and send it yourself)")
+            send.click()
+            page.wait_for_timeout(3500)
+            if re.search(LI_SENT, page.inner_text("body")[:8000], re.I) or not in_modal(r"^submit application$").count():
+                linkedin_today(add=1)
+                try:
+                    in_modal(r"^(done|dismiss|not now)$").click(timeout=2500)
+                except Exception:
+                    pass
+                return "Submitted", "sent with LinkedIn Easy Apply"
+            return "Needs you", f"sent, but LinkedIn did not confirm it: check {PICTURE} and the posting before applying again"
+        onward = next((b for b in (in_modal(r"^review"), in_modal(r"^(next|continue)")) if b.count() and b.is_visible()), None)
+        if onward is None:
+            close(keep=True)
+            return "Needs you", "the Easy Apply window was not understood (no Next, Review or Submit button): finish by hand"
+        onward.click()
+        page.wait_for_timeout(1200)
+        errors = page.evaluate(ERRORS_JS, LI_MODAL)
+        if errors:                                         # LinkedIn refused an answer, or wants one we did not see
+            for question, _ in errors:
+                if question:
+                    note_question(question, [], company, True)
+            close(keep=True)
+            return "Needs you", ("LinkedIn wants an answer for: " + "; ".join(f"{q or '?'} ({why})"[:90] for q, why in errors[:5])
+                                 + ". Fill them in apply_questions.json")
+    return "Needs you", "the Easy Apply window had more steps than expected: finish by hand"
+
+
+def linkedin_one(context, folder: Path, cfg: dict, submit: bool) -> dict | None:
+    """One LinkedIn posting, signed in as you. Returns the result of an Easy Apply, or None after saving the
+    employer's page (the posting's outside Apply link) for the normal form filler."""
+    result = {"folder": folder.name, "status": "Needs you", "detail": "", "site": "linkedin", "url": "",
+              "when": datetime.now().isoformat(timespec="seconds")}
+    data = json.loads((folder / "content.json").read_text(encoding="utf-8"))
+    company = str(data.get("company") or folder.name)
+    result.update(company=company, title=str(data.get("job_title") or ""), posting=str(data.get("source") or ""))
+    files = documents(folder, data)
+    if "resume" not in files:
+        return {**result, "status": "Skipped", "detail": "no resume file in this folder"}
+    page = context.new_page()
+    try:
+        page.goto(result["posting"], wait_until="domcontentloaded", timeout=45000)
+        page.wait_for_timeout(2500)
+        if re.search(r"/(login|authwall|checkpoint|uas/login|signup)", page.url):
+            (linkedin_dir() / "signed_in.txt").unlink(missing_ok=True)
+            return {**result, "detail": "LinkedIn asks you to sign in again: run  jobpilot apply --linkedin-login"}
+        if page.locator(CAPTCHA).count():
+            return {**result, "detail": "LinkedIn shows a robot check: open LinkedIn yourself, and try again later"}
+        body = page.inner_text("body")[:6000]
+        if re.search(r"no longer accepting applications", body, re.I):
+            return {**result, "status": "Skipped", "detail": "the posting no longer accepts applications"}
+        if re.search(r"\bapplied \d+ \w+ ago|application submitted|you applied", body, re.I):
+            return {**result, "status": "Skipped", "detail": "LinkedIn shows you already applied to this job"}
+        button = page.locator('button.jobs-apply-button:visible, a.jobs-apply-button:visible, '
+                              'button[aria-label*="Apply" i]:visible').first
+        if not button.count():
+            return {**result, "detail": "no Apply button was found on the LinkedIn posting: apply by hand"}
+        label = f"{button.get_attribute('aria-label') or ''} {button.inner_text()}"
+        if not re.search(r"easy apply", label, re.I):      # the job is applied for on the employer's own site
+            try:
+                with context.expect_page(timeout=12000) as opened:
+                    button.click()
+                outside = opened.value
+                outside.wait_for_load_state("domcontentloaded", timeout=20000)
+                address = outside.url
+                outside.close()
+            except Exception:
+                return {**result, "detail": "the Apply button did not open the employer's page: apply by hand"}
+            data["apply_url"] = address
+            (folder / "content.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            print(f"    {company}: the posting leads to {urlparse(address).netloc}")
+            return None
+        if not (cfg.get("linkedin") or {}).get("easy_apply", True):
+            return {**result, "detail": "an Easy Apply job, and apply.linkedin.easy_apply is off"}
+        cap = int((cfg.get("linkedin") or {}).get("max_per_day", 25))
+        if submit and linkedin_today() >= cap:
+            return {**result, "detail": f"today's limit of {cap} Easy Apply applications is reached (apply.linkedin.max_per_day)"}
+        button.click()
+        page.wait_for_selector(LI_MODAL, timeout=10000)
+        status, detail = easy_apply(page, folder, cfg, profile(cfg, data), files, company, submit)
+        return {**result, "status": status, "detail": detail}
+    except Exception as err:
+        try:
+            page.screenshot(path=str(folder / PICTURE))
+            (folder / "apply_debug.html").write_text(page.content(), encoding="utf-8")
+        except Exception:
+            pass
+        return {**result, "status": "Failed", "detail": f"{str(err).splitlines()[0][:130]} (page saved as apply_debug.html)"}
+    finally:
+        page.close()
+
+
+def linkedin_pass(pw, folders: list[Path], cfg: dict, submit: bool, show: bool) -> dict[str, dict]:
+    """LinkedIn postings, one after another with a pause in between (never in parallel, never fast)."""
+    import random
+    done = {}
+    low, high = ((cfg.get("linkedin") or {}).get("pause_seconds") or [8, 20])[:2]
+    context = open_linkedin(pw, cfg, show)
+    try:
+        for n, folder in enumerate(folders):
+            if n:
+                time.sleep(random.uniform(float(low), float(high)))
+            result = linkedin_one(context, folder, cfg, submit)
+            if result is not None:
+                done[folder.name] = result
+            if result and "sign in again" in result["detail"]:
+                break                                      # no point trying the rest
+    finally:
+        context.close()
+    return done
+
+
 def apply_one(browser, folder: Path, cfg: dict, submit: bool, link: str = "") -> dict:
     """Fills one application. status: Submitted | Ready for review | Needs you | Skipped | Failed."""
     result = {"folder": folder.name, "status": "Failed", "detail": "", "site": "", "when": datetime.now().isoformat(timespec="seconds")}
@@ -797,6 +1044,36 @@ def run_apply(folders: list[Path], submit: bool | None = None, show: bool = Fals
     except ImportError:
         raise SystemExit("jobpilot apply needs the browser driver. Run once:  pip install playwright keyring")
     links = read_links()
+
+    def source_of(folder: Path) -> dict:
+        try:
+            return json.loads((folder / "content.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    finished: dict[str, dict] = {}
+    on_linkedin = [f for f in todo if is_linkedin(source_of(f).get("source", "")) and not links.get(f.name)
+                   and not source_of(f).get("apply_url")]
+    li = cfg.get("linkedin") or {}
+    if on_linkedin and li.get("enabled", True):
+        if linkedin_ready():
+            print(f"LinkedIn: {len(on_linkedin)} posting(s), one at a time, signed in as you"
+                  f"{' (Easy Apply is filled in, not sent)' if not submit else ''}.")
+            with sync_playwright() as pw:
+                finished = linkedin_pass(pw, on_linkedin, cfg, submit, show)
+            for name, result in finished.items():
+                folder = next(f for f in todo if f.name == name)
+                (folder / RESULT_FILE).write_text(json.dumps(result, indent=2), encoding="utf-8")
+                if result["status"] == "Submitted":
+                    mark_applied(name, "LinkedIn Easy Apply")
+                print(f"  {result['status']:17} {result.get('company', name)}: {result['detail'][:120]}")
+            todo = [f for f in todo if f.name not in finished]
+            print()
+        else:
+            print(f"LinkedIn: {len(on_linkedin)} posting(s) could use your LinkedIn sign-in (Easy Apply, and finding the "
+                  "employer's page).\n  Sign in once with:  jobpilot apply --linkedin-login\n")
+    if not todo:
+        return _report(list(finished.values()))
     workers = max(1, min(int(parallel or cfg.get("parallel") or 1), 6, len(todo)))
     print(f"JobPilot apply: {len(todo)} application(s), {workers} at a time, "
           f"{'SENDING them' if submit else 'filling in only (not sending)'}"
@@ -824,6 +1101,10 @@ def run_apply(folders: list[Path], submit: bool | None = None, show: bool = Fals
     batches = [todo[i::workers] for i in range(workers)]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = [r for part in pool.map(work, batches) for r in part]
+    return _report(list(finished.values()) + results)
+
+
+def _report(results: list[dict]) -> list[dict]:
     print()
     jp.print_table(["Company", "Job", "Site", "Result", "Details"],
                    [[r.get("company", r["folder"]), r.get("title", ""), r.get("site", ""), r["status"], r["detail"]] for r in results],
@@ -843,6 +1124,9 @@ def run_apply(folders: list[Path], submit: bool | None = None, show: bool = Fals
 
 
 def cmd_apply(args):
+    if getattr(args, "linkedin_login", False):
+        linkedin_login()
+        return
     names = [Path(n) for n in getattr(args, "folders", []) or []]
     folders = [n if (n / "content.json").exists() else jp.OUTPUT_DIR / n.name for n in names] or prepared_folders()
     missing = [f for f in folders if not (f / "content.json").exists()]

@@ -435,14 +435,24 @@ Google's own page on app passwords: https://support.google.com/accounts/answer/1
 | `jobpilot apply` | Every application with Status "Prepared" in the tracker: fill in, save a picture (`apply_review.png` in the folder), do not send |
 | `jobpilot apply --submit` | The same, and send |
 | `jobpilot apply "<folder>" --show` | One application, with the browser window visible |
+| `jobpilot apply --linkedin-login` | Sign in to LinkedIn yourself, once, so Easy Apply can be used |
 | `jobpilot apply "<folder>" --link "<address>"` | Use this page of the employer for that application |
 | `jobpilot apply --parallel 3 --limit 10` | Three at the same time, ten in all |
 
 **Start without `--submit`.** Look at the pictures of the first few forms before you let it send anything: an application goes to a real employer under your name.
 
-**Which sites.** Greenhouse, Lever and Ashby forms (no account needed) and Workday (needs an account; experimental). LinkedIn Easy Apply and any other site are reported as "apply by hand".
+**Which sites.** Greenhouse, Lever and Ashby forms (no account needed), Workday (needs an account; experimental) and **LinkedIn Easy Apply** (after you sign in once, see below). LinkedIn Easy Apply and any other site are reported as "apply by hand".
 
-**Jobs found on LinkedIn.** LinkedIn shows its outside Apply link only to people who are signed in, so a program cannot read it. JobPilot instead looks for the same job on the employer's own Greenhouse, Lever or Ashby job board, by the company's name and the job title, and uses that when it finds it. When it does not (many large employers use Workday or their own site, which cannot be looked up this way), you give it the page, through **`Apply_Links.xlsx`**, which every `jobpilot apply` run writes next to the tracker:
+**LinkedIn Easy Apply.** Sign in once: `jobpilot apply --linkedin-login` opens a browser window on LinkedIn's sign-in page and waits while **you** sign in (password, and any code LinkedIn sends). JobPilot never sees or stores your LinkedIn password; the sign-in stays in a browser profile of its own, next to your settings file. From then on, for every prepared application that came from a LinkedIn posting, `jobpilot apply`:
+
+- opens the posting signed in as you. For an **Easy Apply** job it walks the Easy Apply window step by step: contact details, your tailored resume (uploaded from the application folder), and the questions, answered from your settings like any other form. Without `--submit` it stops at the last step, leaves your answers on LinkedIn as a saved draft and takes a picture; with `--submit` it presses **Submit application**.
+- for a job with an ordinary **Apply** button, it reads which employer page the button leads to and hands that to the normal form filler, so you do not have to paste the link.
+- questions it has no answer for ("How many years of experience do you have with ...?") go into `apply_questions.json` like all others; the application is saved as a draft and not sent.
+- LinkedIn postings are done **one at a time**, with a pause in between (`apply.linkedin.pause_seconds`) and at most `max_per_day` (25) Easy Apply applications a day. "Follow company" is unticked unless `follow_company` is true.
+
+**The risk is yours to weigh.** LinkedIn's user agreement does not allow automated applying, and an account that looks automated can be limited or restricted. JobPilot does nothing to hide what it is and does not solve LinkedIn's robot checks: if LinkedIn asks to verify you, it stops. Keep the daily limit low. `apply.linkedin.enabled: false` switches all of this off.
+
+**Jobs found on LinkedIn, without the sign-in.** LinkedIn shows its outside Apply link only to people who are signed in, so a program cannot read it. JobPilot instead looks for the same job on the employer's own Greenhouse, Lever or Ashby job board, by the company's name and the job title, and uses that when it finds it. When it does not (many large employers use Workday or their own site, which cannot be looked up this way), you give it the page, through **`Apply_Links.xlsx`**, which every `jobpilot apply` run writes next to the tracker:
 
 1. Open `Apply_Links.xlsx`. The applications waiting for a link are on top, with a yellow **Apply Link** cell.
 2. Click **Open posting**, click Apply on the posting in your own browser, and copy the address of the employer's application page.
@@ -462,9 +472,11 @@ For a single application, `jobpilot apply "<folder>" --link "<address>"` does th
 
 **Sites that need an account** (Workday). In this order: a login JobPilot saved for that site before; then `apply.default_username` and `default_password`, if you set them; then a new account with your email and a new random password. The verification email is read from your Gmail (the same app password as `jobpilot status`). Passwords are kept in **Windows Credential Manager** (`password_store: "windows"`), encrypted for your Windows user; the tracker's **Accounts** tab lists the site and username. `password_store: "tracker"` writes the password itself into that tab as plain text: anyone who opens the file can read it, so prefer the first. Chrome's own password manager cannot be written to by a program.
 
-**What it will not do.** It does not solve CAPTCHAs or other robot checks: it stops and tells you to finish by hand (`--show` lets you take over in the window). It never applies twice to the same application (`--force` overrides).
+**What it will not do.** It does not solve CAPTCHAs or other robot checks: it stops and tells you to finish by hand (`--show` lets you take over in the window). When something on a LinkedIn page goes wrong, the page is saved as `apply_debug.html` in the application folder so it can be looked at. It never applies twice to the same application (`--force` overrides).
 
 **How well it is tested.** The form filling, the account steps and the tracker update are tested in a real browser against stand-in pages. They have not been run against the live Greenhouse, Lever, Ashby or Workday sites, whose pages differ in details, so expect "Needs you" results at first and send those reports back to improve it.
+
+**In the window.** The **Apply** tab has the same things as buttons: *Sign in to LinkedIn*, *Fill in for review*, *Fill in and send* (it asks you to confirm), a limit, and "Show the browser". Below them, **Questions waiting for your answer** lists every question a form asked that JobPilot could not answer, with the form's choices; type the answers and press *Save answers*. They are stored in `apply_questions.json`.
 
 ### Cleanup
 

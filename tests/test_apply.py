@@ -25,7 +25,8 @@ def site():
             pass
 
         def do_GET(self):
-            name = "portal.html" if "/wd/" in self.path else "form.html"
+            name = ("portal.html" if "/wd/" in self.path else "easy.html" if "/li/easy" in self.path
+                    else "outside.html" if "/li/outside" in self.path else "form.html")
             body = (PAGES / name).read_bytes()
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(body)
 
@@ -245,3 +246,66 @@ def test_apply_links_worklist_takes_the_pages_you_paste(jp, world, monkeypatch, 
     assert out["status"] == "Submitted" and world["site"]["records"][0]["first"] == "Alex"
     ws = load_workbook(ja.links_file()).active
     assert ws.cell(2, 4).value == world["site"]["url"] + "/form/7" and ws.cell(2, 5).value == "Submitted"   # your link is kept
+
+
+# --- LinkedIn: Easy Apply, signed in as you ----------------------------------------------------------
+@pytest.fixture
+def linkedin(jp, world, monkeypatch):
+    """A stand-in LinkedIn (/li/...) and a browser profile that counts as signed in."""
+    monkeypatch.setattr(ja, "is_linkedin", lambda url: "/li/" in str(url))
+    monkeypatch.setattr(ja, "find_employer_posting", lambda company, title: ("", ""))
+    jp.SETTINGS["apply"]["linkedin"] = {"pause_seconds": [0, 0]}
+    ja.linkedin_dir().mkdir(parents=True, exist_ok=True)
+    (ja.linkedin_dir() / "signed_in.txt").write_text("now")
+    return world["make"]("2026-12-17_Example_Corp_Easy", "/li/easy/4502145853")
+
+
+def test_easy_apply_asks_you_for_answers_it_does_not_have(jp, world, linkedin):
+    out = ja.run_apply([linkedin], submit=True)[0]
+    assert out["status"] == "Needs you" and "years of work experience do you have with Playwright" in out["detail"]
+    assert [r for r in world["site"]["records"] if r.get("easy")] == []         # nothing was sent
+    waiting = ja.load_questions()["how many years of work experience do you have with playwright"]
+    assert waiting["answer"] == "" and waiting["required"]
+
+
+def test_easy_apply_review_then_send(jp, world, linkedin, capsys):
+    jp.SETTINGS["apply"]["answers"]["experience do you have with Playwright"] = "4"
+    out = ja.run_apply([linkedin])[0]                                            # review: filled in, saved as a draft
+    assert out["status"] == "Ready for review" and (linkedin / ja.PICTURE).exists()
+    assert world["site"]["records"] == [{"draft": True}]
+    world["site"]["records"].clear()
+
+    out = ja.run_apply([linkedin], submit=True)[0]
+    assert out["status"] == "Submitted" and out["detail"] == "sent with LinkedIn Easy Apply"
+    sent = world["site"]["records"][0]
+    assert (sent["email"], sent["cc"], sent["phone"]) == ("alex@example.com", "United States (+1)", "555-0100")
+    assert sent["resume"] == "Alex_Morgan_Resume.pdf" and (sent["years"], sent["auth"]) == ("4", "Yes")
+    assert sent["follow"] is False                                               # "Follow company" is unticked
+    assert ja.linkedin_today() == 1
+
+
+def test_easy_apply_stops_at_the_daily_limit(jp, world, linkedin):
+    jp.SETTINGS["apply"]["answers"]["experience do you have with Playwright"] = "4"
+    jp.SETTINGS["apply"]["linkedin"]["max_per_day"] = 1
+    ja.linkedin_today(add=1)
+    out = ja.run_apply([linkedin], submit=True)[0]
+    assert out["status"] == "Needs you" and "today's limit of 1" in out["detail"] and world["site"]["records"] == []
+
+
+def test_a_wrong_answer_linkedin_refuses_is_reported(jp, world, linkedin):
+    jp.SETTINGS["apply"]["answers"]["experience do you have with Playwright"] = "four years"
+    out = ja.run_apply([linkedin], submit=True)[0]
+    assert out["status"] == "Needs you" and "Enter a whole number" in out["detail"]
+
+
+def test_linkedin_posting_with_an_outside_apply_button_is_followed_to_the_employer(jp, world, linkedin):
+    outside = world["make"]("2026-12-17_Outside_Co_QA", "/li/outside/1")
+    out = ja.run_apply([outside])[0]                                             # no pasting of links needed
+    assert json.loads((outside / "content.json").read_text())["apply_url"].endswith("/form/55")
+    assert out["site"] == "greenhouse" and out["status"] == "Needs you" and "Why do you want to work" in out["detail"]
+
+
+def test_without_your_linkedin_sign_in_nothing_is_opened(jp, world, linkedin, capsys):
+    (ja.linkedin_dir() / "signed_in.txt").unlink()
+    out = ja.run_apply([linkedin], submit=True)[0]
+    assert out["status"] == "Needs you" and "jobpilot apply --linkedin-login" in capsys.readouterr().out

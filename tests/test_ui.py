@@ -171,3 +171,50 @@ def test_search_request_becomes_a_command(jp):
     assert ui.build_command({"command": "search"}) == ["search"]
     assert ui.build_command({"command": "followups"}) == ["followups"]
     assert ui.build_command({"command": "search", "list_only": True}) == ["search", "--list-only"]
+
+
+def test_apply_requests_become_commands(jp):
+    assert ui.build_command({"command": "apply", "limit": 5, "show": True}) == ["apply", "--show", "--limit", "5"]
+    assert ui.build_command({"command": "apply", "submit": True, "limit": "x"}) == ["apply", "--submit"]
+    assert ui.build_command({"command": "apply", "linkedin_login": True, "submit": True}) == ["apply", "--linkedin-login"]
+    with pytest.raises(ValueError):
+        ui.build_command({"command": "apply", "folder": "../outside"})
+
+
+def test_apply_tab_lists_questions_and_saves_your_answers(jp, server):
+    import jobpilot_apply as ja
+    ja.note_question("How many years of work experience do you have with Playwright?", [], "Example Corp", True)
+    ja.note_question("Are you a veteran?", ["Yes", "No", "Decline"], "Acme", False)
+    _, state = call(server, "/api/apply")
+    assert state["linkedin_signed_in"] is False and state["sent_today"] == 0
+    first = state["questions"][0]
+    assert first["question"].startswith("How many years") and first["required"] and first["asked_by"] == ["Example Corp"]
+    status, result = call(server, "/api/questions", {"answers": {first["key"]: " 4 ", "not a question": "x"}})
+    assert status == 200 and result["saved"] == 1
+    assert ja.load_questions()[first["key"]]["answer"] == "4"
+    _, state = call(server, "/api/apply")
+    assert state["questions"][-1]["answer"] == "4"                       # answered ones go to the bottom
+    assert call(server, "/api/apply", key="wrong")[0] == 403
+
+
+def test_apply_tab_works_in_a_browser(jp, server):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    import jobpilot_apply as ja
+    ja.note_question("Why do you want to work here?", [], "Example Corp", True)
+    errors = []
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(channel="chrome", headless=True, args=["--no-sandbox"])
+        except Exception:
+            browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+        page = browser.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(server)
+        page.click('nav button[data-tab="apply"]')
+        page.wait_for_selector("#questions input")
+        assert "not signed in" in page.inner_text("#li-state") and "1 unanswered" in page.inner_text("#questions-count")
+        page.fill("#questions input", "Because of the platform work.")
+        page.click("#save-answers")
+        page.locator("#questions-count", has_text="0 unanswered").wait_for()
+        browser.close()
+    assert errors == [] and ja.load_questions()["why do you want to work here"]["answer"] == "Because of the platform work."

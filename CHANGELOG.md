@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.24.0 (2026-12-17)
+
+- **LinkedIn Easy Apply.** After a one-time `jobpilot apply --linkedin-login` (you sign in yourself in a browser window; JobPilot never sees the password), `jobpilot apply` walks the Easy Apply window for prepared applications that came from LinkedIn: contact details, the tailored resume, and the questions, from your settings. Without `--submit` it saves the answers on LinkedIn as a draft; with it, it sends. One posting at a time, with pauses and a daily limit (`apply.linkedin`). Unanswered questions go to `apply_questions.json`.
+- **LinkedIn postings with an ordinary Apply button** are followed to the employer's page automatically once you are signed in, so those links no longer need pasting.
+- **Apply tab in the window:** LinkedIn sign-in, fill in for review, fill in and send, and a list of the questions waiting for your answer that you can fill in and save there.
+- LinkedIn's rules do not allow automated applying; the risk of an account restriction is the user's. JobPilot does not disguise itself and stops at LinkedIn's robot checks.
+
 ## 2.23.0 (2026-12-11)
 
 - **`Apply_Links.xlsx`: a worklist for application pages.** Every `jobpilot apply` run writes it next to the tracker: one line per application, the ones that need the employer's application page on top, each with a link to its posting and a yellow Apply Link cell. Paste the pages in, run `jobpilot apply` again, and they are used. Pasted links are kept; the Result column shows how each application went.
